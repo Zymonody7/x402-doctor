@@ -1,0 +1,28 @@
+{
+  "name": "x402-doctor",
+  "version": "0.1.0",
+  "description": "Offline consistency checks, a local mock facilitator, and CI guardrails for x402 sellers on Kite",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "x402-doctor": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "scan": "bun src/cli.ts scan",
+    "mock": "bun src/cli.ts mock",
+    "check-manifest": "bun src/cli.ts check-manifest",
+    "build": "bun build ./src/cli.ts --target bun --outfile ./dist/x402-doctor.js"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "files": [
+    "src",
+    "scripts",
+    "docs",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ]
+}
