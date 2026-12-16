@@ -1,0 +1,480 @@
+#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+import {
+  ConfigError,
+  DEFAULT_CONFIG,
+  applyConfigOverrides,
+  type DoctorConfig,
+  type KiteNetwork,
+} from './config.ts';
+import { DoctorOperationalError } from './errors.ts';
+import { checkManifestFile, type ManifestCheckResult } from './manifest.ts';
+import { startMockServer } from './mock.ts';
+import { formatHumanReport, formatJsonReport } from './report.ts';
+import { RULE_DEFINITIONS } from './rules.ts';
+import { scanUrl } from './scanner.ts';
+import { TOOL_NAME, VERSION } from './version.ts';
+
+class CliUsageError extends Error {}
+
+interface ParsedArgs {
+  positionals: string[];
+  values: Record<string, string>;
+  flags: Set<string>;
+}
+
+const HELP_TEXT = `x402-doctor v${VERSION} — x402 卖方一致性检查 / mock facilitator (for Kite)
+
+USAGE
+  x402-doctor scan <url> [options]
+  x402-doctor mock [options]
+  x402-doctor check-manifest <service.yaml> [--format human|json]
+  x402-doctor rules [--format human|json]
+  x402-doctor --help | --version
+
+SCAN OPTIONS
+  --format human|json      human report (default) or machine-readable JSON
+  --timeout <ms>           per-request timeout (default 8000)
+  --payment <base64>       replay this PAYMENT-SIGNATURE (or v1 X-Payment) header value
+  --generate-payment       build + sign a test-only offline payment for accepts[0], then replay it
+                           (real EIP-712 signature; never broadcast; challenge must be compliant)
+  --fail-on-warn           exit 1 when warnings exist (default: only failures exit 1)
+  --method <GET|POST|PUT|PATCH|DELETE>
+                           HTTP method for probe requests (default GET; no request body is sent)
+  --config <file>          JSON config overrides (chains, v1Aliases, supportedSchemes)
+
+MOCK OPTIONS (LOCAL MOCK ONLY — no on-chain settlement)
+  --port <0-65535>         listen port (default 4020; 0 picks a free port)
+  --host <hostname>        listen host (default 127.0.0.1)
+  --network <net>          eip155:2368 (default, pieUSD) or eip155:2366 (USDC.e);
+                           aliases: testnet, mainnet
+  --amount <units>         atomic token amount (default 0.001 token in base units)
+  --max-timeout <sec>      maxTimeoutSeconds advertised by the mock seller (default 60)
+
+EXIT CODES
+  0  no failed rules (warnings allowed unless --fail-on-warn)
+  1  at least one failed rule, or an invalid manifest
+  2  usage, network, file or offline payment-generation error
+
+SCOPE
+  Static/offline checks only. The doctor never broadcasts a transaction.
+  PAYMENT-RESPONSE is shape-checked; mock settlement responses carry
+  mock:true / simulated:true and prove nothing about on-chain settlement.
+`;
+
+const SCAN_HELP = `x402-doctor scan <url> [options]
+
+Fetches the URL once without a credential (expects HTTP 402 + challenge),
+runs the stable rule set X402-001..X402-015, and optionally replays a paid
+request for X402-016 (no credential echo) and X402-017 (HTTP 200 +
+structurally valid PAYMENT-RESPONSE).
+
+  --format human|json
+  --timeout <ms>
+  --payment <base64>
+  --generate-payment
+  --fail-on-warn
+  --method <GET|POST|PUT|PATCH|DELETE>
+  --config <file>
+
+Examples:
+  x402-doctor scan http://127.0.0.1:4020/v1/weather
+  x402-doctor scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
+  x402-doctor scan https://seller.example/v1/data --payment "$PAYMENT_SIGNATURE"
+`;
+
+const MOCK_HELP = `x402-doctor mock [options]   (LOCAL MOCK ONLY)
+
+Starts one localhost HTTP server exposing:
+  /supported, /verify, /settle      (also /v2/*) mock facilitator
+  /v1/weather                       compliant seller + clean upstream forwarding
+  /v1/leaky                         compliant seller that leaks credentials (demo bug)
+  /v1/broken                        deliberately non-compliant 402 challenge
+  /__mock/upstream                  synthetic upstream (no real weather API)
+  /__mock/observations              sanitized request/call observations
+  /healthz                          free health endpoint
+
+  --port <0-65535>       default 4020
+  --host <hostname>      default 127.0.0.1
+  --network <net>        eip155:2368 default, or eip155:2366
+  --amount <units>       atomic amount
+  --max-timeout <sec>    default 60
+
+No transaction is broadcast. Settlement responses are marked mock/simulated.
+`;
+
+function parseArgs(
+  args: string[],
+  valueOptions: readonly string[],
+  booleanOptions: readonly string[],
+): ParsedArgs {
+  const positionals: string[] = [];
+  const values: Record<string, string> = {};
+  const flags = new Set<string>();
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (afterDoubleDash) {
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!arg.startsWith('-') || arg === '-') {
+      positionals.push(arg);
+      continue;
+    }
+    if (!arg.startsWith('--')) {
+      throw new CliUsageError(`unknown short option "${arg}"`);
+    }
+    const equalsIndex = arg.indexOf('=');
+    const name = equalsIndex === -1 ? arg.slice(2) : arg.slice(2, equalsIndex);
+    const inlineValue = equalsIndex === -1 ? undefined : arg.slice(equalsIndex + 1);
+
+    if (booleanOptions.includes(name)) {
+      if (inlineValue !== undefined) {
+        throw new CliUsageError(`option --${name} does not take a value`);
+      }
+      flags.add(name);
+      continue;
+    }
+    if (valueOptions.includes(name)) {
+      if (inlineValue !== undefined) {
+        values[name] = inlineValue;
+        continue;
+      }
+      const next = args[i + 1];
+      if (next === undefined) {
+        throw new CliUsageError(`option --${name} requires a value`);
+      }
+      values[name] = next;
+      i += 1;
+      continue;
+    }
+    throw new CliUsageError(`unknown option "--${name}"`);
+  }
+
+  return { positionals, values, flags };
+}
+
+function parseFormat(value: string | undefined): 'human' | 'json' {
+  if (value === undefined) return 'human';
+  if (value === 'human' || value === 'json') return value;
+  throw new CliUsageError('--format must be "human" or "json"');
+}
+
+function parseIntOption(
+  value: string | undefined,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined) return fallback;
+  if (!/^(0|[1-9][0-9]*)$/.test(value)) {
+    throw new CliUsageError(`--${name} must be an integer from ${min} to ${max}`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new CliUsageError(`--${name} must be an integer from ${min} to ${max}`);
+  }
+  return parsed;
+}
+
+function parseNetworkOption(value: string | undefined): KiteNetwork | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'testnet' || normalized === '2368' || normalized === 'eip155:2368') {
+    return 'eip155:2368';
+  }
+  if (normalized === 'mainnet' || normalized === '2366' || normalized === 'eip155:2366') {
+    return 'eip155:2366';
+  }
+  throw new CliUsageError('--network must be eip155:2368/testnet or eip155:2366/mainnet');
+}
+
+function parseMethodOption(value: string | undefined): string {
+  if (value === undefined) return 'GET';
+  const method = value.trim().toUpperCase();
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    throw new CliUsageError('--method must be one of GET, POST, PUT, PATCH, DELETE');
+  }
+  return method;
+}
+
+function loadConfigFile(file: string): DoctorConfig {
+  let raw: string;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new DoctorOperationalError(
+      'CONFIG_READ_FAILED',
+      `could not read config ${file}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new DoctorOperationalError(
+      'CONFIG_INVALID',
+      `config ${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    return applyConfigOverrides(DEFAULT_CONFIG, parsed);
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      throw new DoctorOperationalError('CONFIG_INVALID', error.message);
+    }
+    throw error;
+  }
+}
+
+function emitOperationalError(error: DoctorOperationalError, format: 'human' | 'json'): number {
+  if (format === 'json') {
+    process.stdout.write(`${JSON.stringify({ error: { code: error.code, message: error.message } }, null, 2)}\n`);
+  } else {
+    process.stderr.write(`error [${error.code}]: ${error.message}\n`);
+  }
+  return 2;
+}
+
+async function runScan(args: string[]): Promise<number> {
+  const parsed = parseArgs(
+    args,
+    ['format', 'timeout', 'payment', 'config', 'method'],
+    ['generate-payment', 'fail-on-warn', 'help'],
+  );
+  if (parsed.flags.has('help')) {
+    process.stdout.write(SCAN_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 1) {
+    throw new CliUsageError('scan requires exactly one <url>');
+  }
+  const format = parseFormat(parsed.values.format);
+  const timeoutMs = parseIntOption(parsed.values.timeout, 'timeout', 8000, 1, 600_000);
+  const method = parseMethodOption(parsed.values.method);
+
+  try {
+    const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
+    const report = await scanUrl({
+      url: parsed.positionals[0],
+      timeoutMs,
+      method,
+      paymentHeader: parsed.values.payment,
+      generatePayment: parsed.flags.has('generate-payment'),
+      config,
+    });
+    if (format === 'json') {
+      process.stdout.write(`${formatJsonReport(report)}\n`);
+    } else {
+      process.stdout.write(formatHumanReport(report));
+    }
+    if (report.summary.fail > 0) return 1;
+    if (parsed.flags.has('fail-on-warn') && report.summary.warn > 0) return 1;
+    return 0;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
+function formatManifestHuman(result: ManifestCheckResult): string {
+  const lines: string[] = [];
+  lines.push(`${TOOL_NAME} v${VERSION} — service.yaml manifest 校验`);
+  lines.push('');
+  lines.push(`文件      : ${result.file}`);
+  lines.push(
+    `结论      : ${result.ok ? 'PASS' : 'FAIL'} — ${result.summary.errors} error(s) / ${result.summary.warnings} warning(s)`,
+  );
+  lines.push(`name      : ${result.name ?? '—'}`);
+  lines.push(`status    : ${result.status ?? '—'}`);
+  lines.push(`network   : ${result.network ?? '—'}`);
+  if (result.errors.length > 0) {
+    lines.push('');
+    lines.push('错误');
+    lines.push('----');
+    for (const entry of result.errors) {
+      lines.push(`[${entry.code}] ${entry.path}: ${entry.message}`);
+    }
+  }
+  if (result.warnings.length > 0) {
+    lines.push('');
+    lines.push('警告');
+    lines.push('----');
+    for (const entry of result.warnings) {
+      lines.push(`[${entry.code}] ${entry.path}: ${entry.message}`);
+    }
+  }
+  lines.push('');
+  lines.push('校验依据: gokite-ai/kite-x402-services schema/service.schema.json (slice at commit 893a2750).');
+  lines.push('这是静态 manifest 校验；不会检查服务是否真实部署或可支付。');
+  return `${lines.join('\n')}\n`;
+}
+
+function runCheckManifest(args: string[]): number {
+  const parsed = parseArgs(args, ['format'], ['help']);
+  if (parsed.flags.has('help')) {
+    process.stdout.write('x402-doctor check-manifest <service.yaml> [--format human|json]\n');
+    return 0;
+  }
+  if (parsed.positionals.length !== 1) {
+    throw new CliUsageError('check-manifest requires exactly one <service.yaml> path');
+  }
+  const format = parseFormat(parsed.values.format);
+  try {
+    const result = checkManifestFile(parsed.positionals[0]);
+    if (format === 'json') {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+      process.stdout.write(formatManifestHuman(result));
+    }
+    return result.ok ? 0 : 1;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
+function runRules(args: string[]): number {
+  const parsed = parseArgs(args, ['format'], ['help']);
+  if (parsed.flags.has('help')) {
+    process.stdout.write('x402-doctor rules [--format human|json]\n');
+    return 0;
+  }
+  if (parsed.positionals.length !== 0) {
+    throw new CliUsageError('rules takes no positional arguments');
+  }
+  const format = parseFormat(parsed.values.format);
+  if (format === 'json') {
+    process.stdout.write(
+      `${JSON.stringify({ tool: { name: TOOL_NAME, version: VERSION }, rules: RULE_DEFINITIONS }, null, 2)}\n`,
+    );
+    return 0;
+  }
+  const lines: string[] = [`${TOOL_NAME} v${VERSION} — stable rule catalog (${RULE_DEFINITIONS.length} rules)`, ''];
+  for (const rule of RULE_DEFINITIONS) {
+    lines.push(`${rule.id}  [${rule.group} · ${rule.when}]  ${rule.title}`);
+    lines.push(`          ${rule.summary}`);
+  }
+  process.stdout.write(`${lines.join('\n')}\n`);
+  return 0;
+}
+
+async function runMock(args: string[]): Promise<number> {
+  const parsed = parseArgs(
+    args,
+    ['port', 'host', 'network', 'amount', 'max-timeout'],
+    ['help'],
+  );
+  if (parsed.flags.has('help')) {
+    process.stdout.write(MOCK_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 0) {
+    throw new CliUsageError('mock takes no positional arguments');
+  }
+  const port = parseIntOption(parsed.values.port, 'port', 4020, 0, 65_535);
+  const hostname = parsed.values.host ?? '127.0.0.1';
+  const network = parseNetworkOption(parsed.values.network);
+  const maxTimeoutSeconds = parseIntOption(parsed.values['max-timeout'], 'max-timeout', 60, 1, 300);
+
+  let mock: ReturnType<typeof startMockServer>;
+  try {
+    mock = startMockServer({
+      port,
+      hostname,
+      network,
+      amount: parsed.values.amount,
+      maxTimeoutSeconds,
+    });
+  } catch (error) {
+    process.stderr.write(
+      `error [MOCK_START_FAILED]: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 2;
+  }
+
+  const chain = DEFAULT_CONFIG.chains[mock.network];
+  const lines = [
+    `${TOOL_NAME} v${VERSION} — LOCAL MOCK ONLY (no on-chain settlement)`,
+    `Base URL        : ${mock.baseUrl}`,
+    `Facilitator     : ${mock.facilitatorUrl}  (/supported, /verify, /settle; also at root)`,
+    `Seller (clean)  : ${mock.sellerUrl}`,
+    `Seller (leaky)  : ${mock.leakyUrl}  (demo bug: forwards + echoes credentials)`,
+    `Seller (broken) : ${mock.brokenUrl}  (deliberately non-compliant 402 challenge)`,
+    `Mock upstream   : ${mock.upstreamUrl}`,
+    `Observations    : ${mock.observationsUrl}  (POST /__mock/reset clears state)`,
+    `Health          : ${mock.baseUrl}/healthz`,
+    `Network         : ${mock.network} (${chain.symbol}, ${chain.decimals} decimals), amount=${mock.amount}, payTo=${mock.payTo}`,
+    'Settlement      : simulated only; transactions are synthetic and never broadcast.',
+    'Press Ctrl+C to stop.',
+  ];
+  process.stdout.write(`${lines.join('\n')}\n`);
+
+  await new Promise<void>((resolve) => {
+    const shutdown = (): void => {
+      try {
+        mock.stop();
+      } finally {
+        resolve();
+      }
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+  });
+  return 0;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  if (argv.length === 0) {
+    process.stderr.write(`${HELP_TEXT}\n`);
+    return 2;
+  }
+  const command = argv[0];
+  if (command === '--help' || command === '-h' || command === 'help') {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+  if (command === '--version' || command === '-v') {
+    process.stdout.write(`${TOOL_NAME} ${VERSION}\n`);
+    return 0;
+  }
+
+  try {
+    switch (command) {
+      case 'scan':
+        return await runScan(argv.slice(1));
+      case 'mock':
+        return await runMock(argv.slice(1));
+      case 'check-manifest':
+        return runCheckManifest(argv.slice(1));
+      case 'rules':
+        return runRules(argv.slice(1));
+      default:
+        throw new CliUsageError(`unknown command "${command}"`);
+    }
+  } catch (error) {
+    if (error instanceof CliUsageError) {
+      process.stderr.write(`error: ${error.message}\n\nRun "${TOOL_NAME} --help" for usage.\n`);
+      return 2;
+    }
+    throw error;
+  }
+}
+
+if (import.meta.main) {
+  main(process.argv.slice(2))
+    .then((code) => {
+      process.exit(code);
+    })
+    .catch((error) => {
+      process.stderr.write(`fatal: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+      process.exit(2);
+    });
+}

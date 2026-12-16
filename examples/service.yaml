@@ -1,0 +1,37 @@
+# Example Kite x402 service manifest for `x402-doctor check-manifest`.
+# This is a FICTIONAL local example (not registered, not deployed). The pay_to
+# address is a public deterministic mock address used by x402-doctor fixtures.
+schema: 1
+name: mock-weather
+display_name: Mock Weather Service
+description: "Synthetic example service used to demonstrate x402-doctor manifest checks and local mock scans."
+maintainer:
+  github: x402-doctor-example
+  contact: maintainers@example.com
+status: testnet
+base_url: https://weather.example.com
+network: eip155:2368
+pay_to: "0xf3717C91c424BbCF7AE96E0A105253E985c616de"
+upstream:
+  name: mock-weather-api
+  url: https://api.example.com
+  requires_api_key: false
+endpoints:
+  - method: GET
+    path: /v1/forecast
+    summary: Return a synthetic forecast for local x402-doctor demos
+    price_usd: "0.001"
+    example_request:
+      query:
+        city: demo
+      headers:
+        accept: application/json
+    pitfalls:
+      - "This example does not call a real upstream or settle on-chain."
+categories:
+  - weather
+  - data
+tags:
+  - example
+  - mock
+source: custom
