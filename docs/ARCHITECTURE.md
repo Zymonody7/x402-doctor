@@ -1,0 +1,158 @@
+# 架构与安全边界
+
+本文说明 `x402-doctor` v0.1.0 的模块划分、数据流、关键不变量以及如何扩展规则。功能与用法见 [README](../README.md)，事实来源见 [VERIFICATION.md](VERIFICATION.md)。
+
+## 1. 设计目标
+
+1. **离线可复现**：零运行时依赖，不使用 RPC/钱包/外网；测试只访问 localhost mock。
+2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-017`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。
+3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
+4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
+5. **凭证最小暴露**：凭证不出现在报告中；回显检测只记录位置；mock 观测端点不返回原始头值。
+
+## 2. 模块职责
+
+| 模块 | 职责 |
+|---|---|
+| `src/parser.ts` | 解码 `PAYMENT-REQUIRED` base64（严格校验 base64/base64url、UTF-8、JSON）或 JSON body；校验 challenge 信封（`x402Version`、`accepts`）；将 `accepts[]` 归一化为 `ChallengeAccept`；产生结构化 `ParseIssue`。 |
+| `src/rules.ts` | 17 条规则的评估器、规则元数据与 `summarizeFindings`；输入 `RuleContext`，输出有序 `RuleFinding[]`。 |
+| `src/config.ts` | `DoctorConfig` 默认值（Kite 网络/资产/EIP-712 域/v1 别名/阈值）与 `applyConfigOverrides` 校验合并。 |
+| `src/payment.ts` | `X402Signer` 接口、内置私钥 signer、`generatePayment`（v1/v2）、`decodePaymentPayload`、`extractCredentialFingerprints`。 |
+| `src/facilitator.ts` | 无状态的 `verifyExactEvmPayment`：requirements/payload 校验、EIP-712 验签、时间窗、重放；`mockTransactionHash`。 |
+| `src/mock.ts` | `Bun.serve` 本地服务器：facilitator、clean/leaky/broken 卖方、mock 上游、观测与重置；持有 `MockState`。 |
+| `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放 → 回显检测 → 规则评估 → 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
+| `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
+| `src/manifest.ts` | `service.yaml` 核心 schema 校验；使用 `Bun.YAML.parse`。 |
+| `src/cli.ts` | 参数解析、命令分发、退出码与 JSON 错误输出。 |
+| `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
+| `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
+| `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
+| `src/util/*` | 严格 base64、hex/bytes、EIP-55 地址、稳定 JSON 序列化。 |
+| `src/test-keys.ts` | 从公开标签派生 `TEST-ONLY` 密钥与地址（任何拿到源码的人都能算出私钥）。 |
+
+## 3. `scanUrl` 数据流
+
+```
+scanUrl(options)
+  │
+  ├─ 校验 URL / options（INVALID_URL / INVALID_OPTIONS）
+  ├─ 未支付请求 GET（无任何支付头；redirect: manual；AbortController 超时；body 上限）
+  │     └─ 初始失败 → throw DoctorOperationalError(FETCH_FAILED/BODY_READ_FAILED) → CLI exit 2
+  ├─ parseHttpChallenge({ header: PAYMENT-REQUIRED, bodyText })
+  │     ├─ header 存在：header 权威；若 body 也形似 challenge，同时解析以检查冲突
+  │     └─ 无 header：解析 body（v1/v2）
+  ├─ 如果 --payment 或 --generate-payment：
+  │     ├─ generate：必须有 primary.ok 的 challenge；用 accepts[0] 构建并签名；失败 → PAYMENT_GENERATION_FAILED (exit 2)
+  │     ├─ supplied：使用传入 header 值（空 → INVALID_PAYMENT_HEADER）；v1 用 X-Payment，否则 PAYMENT-SIGNATURE
+  │     ├─ 回放请求（带凭证；redirect: manual；超时/读取失败记录到 paidProbe.fetchError 而不是抛出）
+  │     └─ 计算凭证指纹 → 扫描响应头与 body → echoLocations；解码 PAYMENT-RESPONSE
+  ├─ evaluateRules({ status, challengeParse, config, paidProbe })
+  ├─ summarizeFindings + notEvaluated
+  └─ ScanReport（无原始凭证、无原始响应 body、无自由格式的 PAYMENT-RESPONSE 原对象）
+```
+
+### 3.1 解析器原则
+
+- 头部解码失败（`BASE64_INVALID`、`UTF8_INVALID`、`JSON_INVALID`）、根不是对象、`x402Version` 缺失/不支持、`accepts` 非数组或为空 → 无完整 `challenge`。
+- 个别 `accepts` 项不是对象 → `ACCEPT_NOT_OBJECT`，但仍解析其余对象，`ok=false`，以便规则继续检查有效选项。
+- 字段缺失/类型错误不会让 parser 抛异常；这些属于规则层（例如 `amount` 字段类型由 `X402-007` 判定）。
+- `x402Version` 仅接受 JSON number `1` 或 `2`；字符串 `"2"` 视为不支持。
+- v2 允许 body 也携带 challenge（部分实现会同时返回 header 与 body）；当 header 与 body 都有效但内容不同，`X402-001` 报告 `headerBodyConflict`。
+- 非 challenge 形状的 JSON body（如 `{"error":"payment_required"}`）在存在 header 时被忽略；无 header 时按解析错误处理。
+
+### 3.2 规则适用性
+
+- `X402-001`、`X402-002`：始终评估。
+- `X402-003`：有主解析结果时评估；只在版本相关错误（缺失/不支持）时失败。解码阶段失败不产生版本失败。
+- `X402-004`..`X402-015`：需要 `primary.challenge`（版本有效且至少一个有效 accepts 对象）。
+- `X402-016`、`X402-017`：仅在执行了支付回放时评估。
+- 其余规则进入 `notEvaluated[]`，附原因字符串；`summary.total` 只统计实际评估的规则。
+
+### 3.3 聚合与证据
+
+- 逐选项规则先对每个 accept 产出子状态，再按 `fail > warn > pass` 聚合；`evidence.options[]` 保留每项细节。
+- 证据只放公开协议信息、解析结果、计算出的摘要/separator 与错误码；不包含任何凭证值或凭证指纹。
+
+## 4. 支付构造与验签
+
+### 4.1 离线测试支付生成
+
+```
+accept + version + config + signer + nowSeconds + optional nonce
+  ├─ scheme 必须为 "exact"
+  ├─ network 必须解析为配置中的 Kite 链
+  ├─ asset / payTo 必须为合法 20 字节地址；payTo 非零
+  ├─ extra.name / extra.version 非空
+  ├─ amount 字段由版本决定（v1 maxAmountRequired / v2 amount），正整数字符串
+  ├─ validAfter = "0"；validBefore = now + validFor（默认取 maxTimeoutSeconds）
+  ├─ nonce = 显式值 / scanner 随机 32 字节 / 库默认确定性派生
+  ├─ domain = { name: extra.name, version: extra.version, chainId, verifyingContract: asset }
+  ├─ digest = keccak256(0x1901 || domainSeparator || hashStruct(TransferWithAuthorization))
+  ├─ signer.signTypedData(...) → 65 字节签名
+  ├─ 自检：parseSignatureHex、recoverAddress(digest) == signer.address
+  └─ v2: { x402Version:2, [resource], accepted, payload:{signature,authorization} }
+     v1: { x402Version:1, scheme, network, payload:{signature,authorization} }
+```
+
+`verifyingContract` 永远是 `asset`（代币合约）。`validAfter = 0` 与确定性 nonce 派生的默认库行为面向夹具；scanner 在 CLI 场景为每次生成覆盖随机 nonce，避免与之前扫描的 nonce 冲突。
+
+### 4.2 Mock Facilitator 验签
+
+`verifyExactEvmPayment` 的检查顺序（遇到第一处失败即返回原因）：
+
+1. `invalid_requirements` / `unsupported_scheme` / `unsupported_network`
+2. `invalid_requirements_asset` / `unsupported_asset` / `invalid_requirements_pay_to` / `invalid_requirements_amount` / `invalid_requirements_extra`
+3. `invalid_payment_payload` / `unsupported_payment_version` / `missing_accepted` / `accepted_mismatch` / `accepted_extra_mismatch`
+4. `invalid_signature_format` / `invalid_authorization` / `invalid_authorization_from` / `invalid_authorization_to` / `authorization_to_mismatch`
+5. `invalid_authorization_value` / `authorization_value_mismatch`
+6. `invalid_authorization_window` / `authorization_not_yet_valid` / `authorization_expired`
+7. `invalid_nonce` / `nonce_already_used`
+8. `eip712_encoding_error` / `invalid_signature`
+
+重放键为 `network|from|nonce`（小写）。`/verify` 不写入已用集合；`/settle` 成功后才写入。`verify` 与 `settle` 都重新做完整验签，因此不依赖调用顺序。
+
+## 5. Mock 卖方流程
+
+```
+POST/GET /v1/weather or /v1/leaky
+  ├─ 无 PAYMENT-SIGNATURE / X-Payment → 402 + PAYMENT-REQUIRED（合规 challenge）
+  ├─ decodePaymentPayload 失败 → 402 + 新 challenge（error: invalid_payment_payload）
+  ├─ accepted 与当前 offered requirement 不一致 → 402 + 新 challenge（payment_requirements_mismatch）
+  ├─ POST /v2/verify（同一 localhost 服务）
+  │     └─ isValid !== true → 402 + 新 challenge（payment_rejected + reason）
+  ├─ 转发 mock 上游 /__mock/upstream
+  │     ├─ clean：仅 accept + 服务端注入的 x-mock-upstream-auth；剥离客户端凭证
+  │     └─ leaky：故意转发 payment-signature 等头；上游在 debugEcho 回显
+  ├─ 上游非 2xx → 502，不调用 /settle
+  ├─ POST /v2/settle
+  │     └─ 失败 → 502（无 PAYMENT-RESPONSE）
+  └─ 200 + 上游 body + PAYMENT-RESPONSE: base64(settle JSON)
+```
+
+- 只有上游成功（<400）后才 settle，符合官方仓库 README 的“先确认上游成功，再结算”说明。
+- `/v1/broken` 不进入支付流程，始终返回故意不合规的 challenge。
+- 观测数据在内存中：`state.upstreamRequests` 保留收到的头（供测试断言），`/__mock/observations` 只返回头名列表与布尔标志，不返回值。
+
+## 6. 安全不变量
+
+1. **初始探测永远不带凭证**：`scanUrl` 的首次请求只含 `Accept` / `User-Agent`。
+2. **不跟随重定向**：所有请求 `redirect: "manual"`，避免把付费头转发到其他源。
+3. **凭证不进报告**：`ScanReport` 不包含 `paymentHeader`、签名、nonce 或原始 `PAYMENT-RESPONSE`；`paidProbe.paymentResponseSummary` 仅白名单字段。
+4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
+5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
+6. **仅 http/https**：其他协议直接拒绝。
+7. **不联网**：源码与测试中没有对外部域名（RPC / facilitator / 官方仓库）的运行时请求；所有测试使用 `127.0.0.1` 临时端口。
+8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
+9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
+
+## 7. 扩展规则
+
+新增规则时：
+
+1. 在 `src/rules.ts` 的 `RULE_DEFINITIONS` 添加带稳定 ID、分组、`when` 与 summary 的条目。
+2. 实现评估器并注册到 `EVALUATORS`；返回 `null` 表示当前上下文不适用。
+3. 使用 `makeFinding(id, status, message, evidence)`，证据中不放凭证。
+4. 在 `tests/rules.test.ts` 增加 pass/warn/fail 分支测试；若需要，在 `tests/scanner.test.ts` 或 mock 测试中增加端到端测试。
+5. 更新 README 规则表与 `rules` 输出测试（ID 数量/顺序断言在 `tests/cli.test.ts`）。
+
+规则 ID 只增不改；更改语义时请新增 ID 或提升主版本。

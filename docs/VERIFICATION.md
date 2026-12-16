@@ -1,0 +1,107 @@
+# 事实来源与验证范围
+
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**没有被验证**。最后更新：2026-12-16（开发期只读核对）。
+
+## 1. 开发与核对方式
+
+- 开发在本地完成：没有创建 GitHub 仓库、没有 push、没有向任何外部服务发布内容、没有使用真实资金。
+- 运行时代码与全部测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock。
+- 事实核对来源分三类：
+  1. **Kite 官方文档**（本地保存的文档快照，`docs.gokite.ai`）；
+  2. **Kite 官方/官方组织仓库** `gokite-ai/kite-x402-services`（通过只读 GitHub API 读取 README 与 `schema/service.schema.json`，核对时 `main` commit `893a27509648b660bbba626b0da59619a94f04ab`）；
+  3. **公开社区参考仓库**（用于交叉理解协议约定，**没有复制任何代码**）：
+     - `CarryWang/kite-x402-explorer`（commit `7121b6a20eaf21b680290c93d3008915a3d1d084`）
+     - `BrKDDD/kite-x402-hono`（commit `0e56ec24ac58aad3256f92fbb45a168f65a1355a`）
+     - `tianzeshi-study/kite-x402-axum`（commit `6e8b0039cec2caebcdc64a805db6693778bc44da`）
+
+> 注意：社区参考仓库不是官方规范，只作为字段约定/流程的辅助证据；官方仓库 README 与 schema 是内置 Kite 常量的主要依据。
+
+## 2. 官方来源
+
+| 来源 | URL | 用于核对 |
+|---|---|---|
+| Kite Docs — Service Provider Guide | <https://docs.gokite.ai/passport/seller.md> | x402 支付流程（402 → agent 签名 → `X-Payment` → 服务方 verify → facilitator settle → 交付）；v1 示例字段（`x402Version: 1`、`maxAmountRequired`、短网络名 `base`、`extra.name/version`、`payTo`、`maxTimeoutSeconds`、`outputSchema`）；v2 使用 CAIP-2（示例 `eip155:8453`）；facilitator `/settle` 调用示例。 |
+| Kite Docs — Kite Mainnet Contracts List | <https://docs.gokite.ai/kite-chain/3-developing/smart-contracts-list.md> | 主网代币表：USDC.e `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`，6 位小数，用于 payments / x402 settlement / DeFi（由 Lucid Labs 部署维护）。 |
+| Kite Docs — Network Information | <https://docs.gokite.ai/kite-chain/1-getting-started/network-information.md> | Kite 测试网 chain ID 2368、主网 chain ID 2366（页面列出 Chain ID: 2368 / 2366）。 |
+| `gokite-ai/kite-x402-services` README | <https://github.com/gokite-ai/kite-x402-services>（commit `893a2750`） | “Kite network reference”表：主网 `eip155:2366`、USDC.e（6 decimals）、EIP-712 `Bridged USDC (Kite AI)` v2；测试网 `eip155:2368`、pieUSD（18 decimals）、EIP-712 `pieUSD` v1；facilitator `https://facilitator.pieverse.io/v2`（且说明 `/v2` 后缀不能丢）；v2 `PAYMENT-REQUIRED` 解码示例含 `amount`、CAIP-2、`payTo`、`maxTimeoutSeconds`、`extra`；流程图中 `402 + PAYMENT-REQUIRED`、`PAYMENT-SIGNATURE`、`200 + PAYMENT-RESPONSE (tx hash)`；先确认上游成功再 settle 的建议。 |
+| `gokite-ai/kite-x402-services` schema | <https://github.com/gokite-ai/kite-x402-services/blob/893a27509648b660bbba626b0da59619a94f04ab/schema/service.schema.json> | `service.yaml` 校验规则（`src/manifest.ts`）：必填字段、允许键、`schema: 1`、正则/长度、枚举、条件 `status`/`network`/`base_url`、endpoints、categories、tags、source。 |
+
+### 2.1 已核实的 Kite 常量
+
+| 项 | 主网 | 测试网 | 证据等级 |
+|---|---|---|---|
+| CAIP-2 | `eip155:2366` | `eip155:2368` | 官方文档 + 官方仓库 README |
+| chain ID | 2366 | 2368 | 官方文档 Network Information + README |
+| 结算资产 | USDC.e `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e` | pieUSD `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A` | 官方文档（主网）+ 官方仓库 README（两者） |
+| decimals | 6 | 18 | 官方文档（主网）+ 官方仓库 README（两者） |
+| EIP-712 `name` | `Bridged USDC (Kite AI)` | `pieUSD` | 官方仓库 README + 社区参考模板交叉核对 |
+| EIP-712 `version` | `2` | `1` | 官方仓库 README + 社区参考模板交叉核对 |
+| Facilitator base | `https://facilitator.pieverse.io/v2` | 同左 | 官方仓库 README（未在运行时访问） |
+| 主网资产 EIP-55 | `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`（合法校验和） | `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A`（合法校验和） | 官方写法与本仓库 Keccak/EIP-55 计算结果一致 |
+
+## 3. 协议约定与依据等级
+
+| 约定 | 本仓库做法 | 依据等级 |
+|---|---|---|
+| v2 `PAYMENT-REQUIRED` 响应头是 base64 编码 JSON | 严格 base64/base64url 解码；checksum canonical 校验 | 官方仓库 README + 社区参考实现 |
+| v2 `amount` vs v1 `maxAmountRequired` | 按 `x402Version` 强制 | 官方仓库 README（v2）+ Kite Docs（v1） |
+| v2 network 必须 CAIP-2；v1 用短名 | 规则 `X402-004` / `X402-005` | Kite Docs 明确 v1 短名与 v2 CAIP-2；官方仓库 README 的 Kite v2 示例 |
+| `PAYMENT-SIGNATURE`（v2）/ `X-Payment`（v1 遗留） | scanner/卖方按版本选择 | 官方仓库 README + Kite Docs（X-Payment）；社区参考实现 |
+| `PAYMENT-RESPONSE` 是 base64 JSON，含结算信息 | 结构校验 `success/settled`、`transaction/txHash`、`network` | 官方仓库 README 提及 header 与 tx hash；字段命名参考 x402 v2 / 社区模板（**不是**官方逐字 schema） |
+| v2 `PAYMENT-SIGNATURE` 载荷形状 `{ x402Version: 2, accepted, payload: { signature, authorization } }` | 生成与 mock 校验使用 | x402 v2 约定 + `kite-x402-axum` / `kite-x402-hono` 类型与测试交叉核对；v0.1.0 未对真实 facilitator 回放验证 |
+| facilitator `/verify`、`/settle` 请求体 `{ x402Version, paymentPayload, paymentRequirements }` | mock 实现采用此形状 | 社区参考实现（Axum/Hono）+ x402 v2 约定；**mock 专属简化**，未声称与 `facilitator.pieverse.io/v2` 完全一致 |
+| `PAYMENT-SIGNATURE` 可被 mock 真实验签 | 因 mock 使用同一本地载荷约定 | 本地测试；**未在真实 Kite facilitator 上验证** |
+| `verifyingContract = asset` 而非 `payTo` | EIP-712 域与 domain separator 均使用 `asset` | EIP-712 / EIP-3009 语义；官方 README 的 EIP-712 提示与社区参考 |
+| Kite 主网/测试网 EIP-712 域的具体值 | 内置默认 | 官方仓库 README（最强可用公开来源）；未通过真实 RPC `eth_call` 独立读取合约验证 |
+| v1 Kite 短名 | `kite` / `kite-mainnet` → 2366，`kite-testnet` → 2368（可配置） | **本地假设**；官方资料未给出 Kite 的 v1 短名，请按实际客户端覆盖 `v1Aliases` |
+| `warnAboveWholeTokens = 10,000` | 仅 warn | 本地启发式，不是官方限额 |
+| timeout 1–300 秒、scheme 默认 `exact` | 默认配置，可覆盖 | 本地策略；Kite Passport 使用 `exact` 有官方文档依据（“Passport pays with the x402 exact scheme”） |
+| mock 响应附加 `mock: true` / `simulated: true` / `note` | 本地 mock 专属，用于诚实标注 | 本地设计；生产 facilitator 不应带这些字段，规则也不要求它们 |
+
+## 4. 已验证 / 离线模拟 / 未验证
+
+### 4.1 本地测试已验证（`bun test`，180 pass / 0 fail）
+
+- Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
+- 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
+- ECDSA 确定性、low-S、恢复地址、篡改失败、错误域恢复失败。
+- v1/v2 challenge 解析与畸形输入（base64、UTF-8、JSON、版本、accepts、未知字段等）。
+- 17 条规则每个 pass/warn/fail 分支；header/body 冲突；mock 端到端。
+- mock facilitator：真实 EIP-712 验签、`accepted` 不一致、金额/收款人不一致、过期/未生效、重放拒绝。
+- mock 卖方：clean 上游不见凭证；leaky 上游收到并回显凭证 → `X402-016` fail；broken 7 fail/1 warn；reset。
+- CLI 子进程真实执行：退出码 0/1/2、JSON 错误、human 输出、`--generate-payment`、`--payment`、`--fail-on-warn`、`check-manifest`、`mock` 启停。
+- `scripts/action-scan.sh` 本地执行（clean exit 0；leaky + generate-payment exit 1；GITHUB_OUTPUT 与报告文件）。
+- `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
+
+### 4.2 离线模拟（明确不是链上事实）
+
+- mock `/settle` 返回的 `transaction` 是 `keccak256` 合成 hash，不是链上交易；没有签名广播。
+- mock 交易所有 `mock: true`、`simulated: true`；报告 `scope.onChainSettlementVerified = false`，`mockSettlementObserved` 仅在响应带 mock/simulated 标记时为 true。
+- mock payee 地址与 payer 地址都由公开测试字符串派生，任何人可推导私钥；**从未也不应接收真实资金**。
+- 没有使用 `kpass`、Kite Passport session、真实 pieUSD faucet 或任何真实支付凭证。
+
+### 4.3 未验证 / 需要真实环境确认
+
+- 未对 `rpc.gokite.ai` / `rpc-testnet.gokite.ai` 发起 RPC；未读取链上 token 合约的 `name()` / `version()` / `DOMAIN_SEPARATOR()` 做独立确认。
+- 未访问或调用 `https://facilitator.pieverse.io/v2`；mock facilitator 的请求/响应形状与错误码是本地约定，不保证与真实 Pieverse facilitator 完全一致。
+- 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未验证 USDC.e / pieUSD 的实际扣款与到账。
+- 未在 GitHub 托管 runner 上执行 `action.yml` 或示例 workflow（本地脚本逻辑已测，`oven-sh/setup-bun@v2`、`actions/checkout@v4`、`actions/upload-artifact@v4` 未在本地验证）。
+- 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
+- 自定义密码学实现未做外部审计。
+
+## 5. 复核命令
+
+```bash
+# 全部离线测试（只使用 localhost 临时端口）
+bun test
+
+# 本地 mock 演示
+bun src/cli.ts mock --port 4020
+# 另一个终端：
+bun src/cli.ts scan http://127.0.0.1:4020/v1/weather
+bun src/cli.ts scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
+bun src/cli.ts scan http://127.0.0.1:4020/v1/leaky --generate-payment
+bun src/cli.ts check-manifest examples/service.yaml
+```
+
+若未来更新了 Kite 网络/资产/EIP-712 值，请先更新本文件与 `docs` 中的依据，再修改 `src/config.ts` 默认值与相关测试；不要把未核实的常量写成“官方确认”。

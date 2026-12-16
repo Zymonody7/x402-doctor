@@ -1,0 +1,64 @@
+name: 'x402-doctor'
+description: 'Check an x402 seller endpoint for Kite consistency and fail CI on rule failures (offline protocol checks only).'
+author: 'x402-doctor contributors'
+branding:
+  icon: 'activity'
+  color: 'purple'
+
+inputs:
+  url:
+    description: 'Seller endpoint URL to probe with an unpaid request (http/https, reachable from the runner).'
+    required: true
+  format:
+    description: 'Report format: human or json.'
+    required: false
+    default: 'human'
+  timeout:
+    description: 'Per-request timeout in milliseconds.'
+    required: false
+    default: '8000'
+  payment:
+    description: 'Optional base64 PAYMENT-SIGNATURE (or v1 X-Payment) header value to replay. Treat as a secret; it is never printed by x402-doctor.'
+    required: false
+    default: ''
+  generate-payment:
+    description: 'Build and sign a TEST-ONLY offline payment for accepts[0] and replay it. Never broadcasts; only use where a test payment attempt is acceptable.'
+    required: false
+    default: 'false'
+  fail-on-warn:
+    description: 'Fail the action when warnings are present (default: only failures fail).'
+    required: false
+    default: 'false'
+  config:
+    description: 'Optional path to a JSON x402-doctor config overrides file.'
+    required: false
+    default: ''
+
+outputs:
+  exit-code:
+    description: 'x402-doctor exit code: 0 pass/warn, 1 rule failure, 2 operational error.'
+    value: ${{ steps.scan.outputs.exit-code }}
+  report:
+    description: 'Path to the saved report file (JSON when format=json, otherwise human text).'
+    value: ${{ steps.scan.outputs.report-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Ensure Bun is available
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: '1.4.5'
+    - name: Run x402-doctor scan
+      id: scan
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_PAYMENT: ${{ inputs.payment }}
+        INPUT_GENERATE_PAYMENT: ${{ inputs.generate-payment }}
+        INPUT_FAIL_ON_WARN: ${{ inputs.fail-on-warn }}
+        INPUT_CONFIG: ${{ inputs.config }}
+      run: bash "${{ github.action_path }}/scripts/action-scan.sh"

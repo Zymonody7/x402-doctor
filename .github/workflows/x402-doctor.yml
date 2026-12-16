@@ -1,0 +1,60 @@
+name: x402-doctor
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'x402 seller endpoint URL to scan (must be reachable from GitHub-hosted runners)'
+        required: true
+        type: string
+      format:
+        description: 'Report format'
+        required: true
+        type: choice
+        default: human
+        options:
+          - human
+          - json
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests and manifest self-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Run tests (offline, localhost mocks only)
+        run: bun test
+      - name: Validate the example service manifest
+        run: bun src/cli.ts check-manifest examples/service.yaml
+
+  scan:
+    name: Scan seller endpoint (manual dispatch)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run x402-doctor
+        uses: ./
+        with:
+          url: ${{ inputs.url }}
+          format: ${{ inputs.format }}
+          timeout: '8000'
+      - name: Upload x402-doctor report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x402-doctor-report
+          path: ${{ runner.temp }}/x402-doctor-report.*
+          if-no-files-found: ignore
