@@ -20,6 +20,7 @@
 | `src/payment.ts` | `X402Signer` 接口、内置私钥 signer、`generatePayment`（v1/v2）、`decodePaymentPayload`、`extractCredentialFingerprints`。 |
 | `src/facilitator.ts` | 无状态的 `verifyExactEvmPayment`：requirements/payload 校验、EIP-712 验签、时间窗、重放；`mockTransactionHash`。 |
 | `src/mock.ts` | `Bun.serve` 本地服务器：facilitator、clean/leaky/broken 卖方、mock 上游、观测与重置；持有 `MockState`。 |
+| `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放 → 回显检测 → 规则评估 → 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验；使用 `Bun.YAML.parse`。 |
@@ -141,7 +142,7 @@ POST/GET /v1/weather or /v1/leaky
 4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
 5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
 6. **仅 http/https**：其他协议直接拒绝。
-7. **不联网**：源码与测试中没有对外部域名（RPC / facilitator / 官方仓库）的运行时请求；所有测试使用 `127.0.0.1` 临时端口。
+7. **默认不联网**：自动化测试与 `scan`/`mock`/`check-manifest`/`rules` 不对任何外部域名发请求；测试全部使用 `127.0.0.1` 临时端口。唯一例外是显式运行的 `facilitator` 命令：仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次只读 `GET`，不调用 `/verify` `/settle`，不发送凭证，不广播交易。
 8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
 9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
 

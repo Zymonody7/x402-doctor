@@ -2,7 +2,7 @@
 
 **x402 卖方一致性测试套件 + 本地 mock facilitator + 可选 GitHub Action**（面向 Kite 生态，v0.1.0）
 
-> **English summary:** `x402-doctor` is an original, dependency-free TypeScript/Bun toolkit for sellers implementing x402 payments on Kite. It parses x402 v1 (JSON body) and v2 (`PAYMENT-REQUIRED`) challenges, runs 17 stable consistency rules (`X402-001`..`X402-017`) with pass/warn/fail evidence, generates real offline EIP-712 / EIP-3009 test signatures, and ships a localhost mock facilitator + seller fixture for offline end-to-end tests and demos. A composite GitHub Action turns failed rules into a failing CI check. Everything cryptographic (Keccak-256, secp256k1 ECDSA, EIP-712) is implemented locally; tests and demos never touch external networks or broadcast transactions.
+> **English summary:** `x402-doctor` is an original, dependency-free TypeScript/Bun toolkit for sellers implementing x402 payments on Kite. It parses x402 v1 (JSON body) and v2 (`PAYMENT-REQUIRED`) challenges, runs 17 stable consistency rules (`X402-001`..`X402-017`) with pass/warn/fail evidence, generates real offline EIP-712 / EIP-3009 test signatures, and ships a localhost mock facilitator + seller fixture for offline end-to-end tests and demos. A composite GitHub Action turns failed rules into a failing CI check. Everything cryptographic (Keccak-256, secp256k1 ECDSA, EIP-712) is implemented locally; tests and demos never touch external networks or broadcast transactions. v0.1.0 also ships a read-only `facilitator` command (one GET `/supported`, 7 stable checks `FAC-001`..`FAC-007`) that verifies a live facilitator advertises x402 v2 `exact` for both Kite networks; it was run against the real public facilitator and against the official `gokite-ai/kite-x402-services` Express template on 2026-12-17 (see `docs/VERIFICATION.md`).
 
 ---
 
@@ -32,7 +32,8 @@
 - **真实离线密码学**：零依赖实现 Keccak-256、secp256k1 ECDSA（RFC 6979 确定性 nonce、low-S、公钥恢复）与 EIP-712 / EIP-3009 `TransferWithAuthorization` 摘要；测试用固定公钥地址的**公开测试私钥**，只用于夹具，绝不用于真实资金。
 - **可注入 Signer + 离线支付生成**：`--generate-payment` 为合规 challenge 生成真实可验签的 `PAYMENT-SIGNATURE` 并回放；不广播、不触碰链上状态。
 - **本地 mock facilitator + 卖方夹具**：单进程 localhost HTTP 服务，实现 `/supported`、`/verify`、`/settle`（同时挂在 `/v2/*` 下），真实做 EIP-712 验签、时间窗与 nonce 重放检查；内置 clean / leaky / broken 三种卖方演示路径、mock 上游与可断言的请求日志。
-- **CLI**：`scan`、`mock`、`check-manifest`、`rules`，支持人类可读报告与 `--format json`，退出码区分规则失败与运行失败。
+- **只读 facilitator 检查（`facilitator` 命令）**：对 facilitator 做一次 `GET /supported`（默认 `https://facilitator.pieverse.io/v2`），执行 7 条稳定检查 `FAC-001`..`FAC-007`：端点可达、响应为 JSON 对象、`kinds[]` 结构合法、Kite 主网 `eip155:2366` 与测试网 `eip155:2368` 是否声明 `x402Version: 2` + 配置支持的 scheme（默认 `exact`）、是否存在版本/scheme 不受支持的 Kite 条款、`signers` 元数据是否覆盖 EVM（仅 warn）。只读，不调用 `/verify` 或 `/settle`、不签名不广播。这是唯一会访问外部网络的命令，且仅在显式运行时联网。
+- **CLI**：`scan`、`mock`、`check-manifest`、`facilitator`、`rules`，支持人类可读报告与 `--format json`，退出码区分规则失败与运行失败。
 - **Manifest 校验**：`check-manifest` 按官方 `gokite-ai/kite-x402-services` 的 `schema/service.schema.json` 核心约束校验 `service.yaml`（零依赖，使用 Bun 内置 YAML 解析）。
 - **GitHub Action / CI**：提供复合 Action（`action.yml` + `scripts/action-scan.sh`）与示例 workflow；规则失败时阻断 CI，并保存报告工件。
 - **完全离线可复现**：零运行时/开发依赖；`bun test` 无需 `bun install` 即可运行。
@@ -67,7 +68,14 @@
 - **v1 的 Kite 短网络别名不是官方确认事实。** 内置的 `kite` / `kite-mainnet` → `eip155:2366`、`kite-testnet` → `eip155:2368` 是本项目为 v1 兼容提供的**可配置默认值**；如果 Kite Passport 或你的客户端使用别的短名，请通过 `--config` 覆盖 `v1Aliases`。v2 网络只接受精确的 `eip155:2366` / `eip155:2368`。
 - `warnAboveWholeTokens = 10,000`、超时 1–300 秒、`exact` scheme、EIP-55 警告等是**本地一致性/卫生启发式**，不是 Kite 官方限额。
 - 官方服务仓库中的 x402 流程通过 Pieverse facilitator 在 Kite 链结算；本仓库的 mock facilitator 只**模拟**这一角色，不连接 `facilitator.pieverse.io`，也不发送 RPC 请求。
-- 开发期对官方仓库的核对是只读的（GitHub API）；**运行时与测试只访问 localhost mock**，不访问任何外部网络。
+- 开发期对官方仓库的核对是只读的（GitHub API）；**测试只访问 localhost mock 临时端口**，不访问任何外部网络；唯一的外部访问入口是显式运行的 `facilitator` 命令（单次 `GET /supported`）。
+- 本仓库的 mock facilitator 不连接 `facilitator.pieverse.io`；只有显式运行 `facilitator` 子命令时才会对该域名的 `/supported` 发起只读 GET，从不发送 RPC 请求或调用 `/verify` `/settle`。
+
+**2026-12-17 真实只读核验（详见 [docs/VERIFICATION.md](docs/VERIFICATION.md) §2.2）：**
+
+- `bun src/cli.ts facilitator` 对 `https://facilitator.pieverse.io/v2/supported` 返回 HTTP 200，`kinds` 共 8 条，其中 `eip155:2366` 与 `eip155:2368` 均为 `{"x402Version": 2, "scheme": "exact"}`，`signers` 含 `eip155:*`；`FAC-001`..`FAC-007` 全部 pass（7 pass / 0 warn / 0 fail）。
+- 官方仓库 `gokite-ai/kite-x402-services`（commit `893a2750`）的 `templates/typescript-express` 在本地启动后，`scan` 分别对其 testnet（pieUSD，`eip155:2368`）与 mainnet（USDC.e，`eip155:2366`）的 `/v1/forecast` 402 响应得到 **15 pass / 0 warn / 0 fail**，说明内置 Kite 链/资产/EIP-712 默认值与官方 SDK（`@x402/express` 2.25.0）实际输出的 challenge 一致。
+- 边界：以上只涉及未支付响应的只读 GET 和本地模板的 402 输出；**没有**调用 `/verify` 或 `/settle`，**没有**签名/广播交易或资金移动，也不能证明该 facilitator 的结算能力。
 
 ---
 
@@ -323,12 +331,58 @@ bun src/cli.ts rules --format json
 }
 ```
 
-### 6.10 退出码
+### 6.10 `facilitator`（只读 live 检查）
+
+```bash
+bun src/cli.ts facilitator
+bun src/cli.ts facilitator --url https://facilitator.pieverse.io/v2 --format json
+bun src/cli.ts facilitator --url http://127.0.0.1:4020        # 也可指向本地 mock（/supported 挂载于根路径与 /v2/*）
+```
+
+该命令只做**一次** `GET <url>/supported`（若 `--url` 已以 `/supported` 结尾则原样使用），不跟随重定向、不发送任何凭证、不调用 `/verify` 或 `/settle`。2026-12-17 对真实 facilitator 的实际输出：
+
+```text
+x402-doctor v0.1.0 — Kite facilitator /supported 只读检查
+
+请求 URL  : https://facilitator.pieverse.io/v2
+探测端点  : GET https://facilitator.pieverse.io/v2/supported
+HTTP      : 200 · application/json
+支持条款  : 8 kinds · Kite: eip155:2368(v2/exact), eip155:2366(v2/exact)
+结论      : PASS — 7 pass / 0 warn / 0 fail
+
+范围说明  : 只读 GET /supported；不调用 /verify 或 /settle，不签名/广播交易，也不证明链上结算。
+
+检查结果
+--------
+[PASS] FAC-001  /supported 端点可访问
+[PASS] FAC-002  /supported 响应是 JSON 对象
+[PASS] FAC-003  kinds 数组结构合法
+[PASS] FAC-004  Kite 主网 eip155:2366 已声明为 x402 v2 exact
+[PASS] FAC-005  Kite 测试网 eip155:2368 已声明为 x402 v2 exact
+[PASS] FAC-006  不存在版本或 scheme 不受支持的 Kite 条款
+[PASS] FAC-007  signers 元数据覆盖 EVM 链
+```
+
+规则（稳定 ID）：
+
+| ID | 检查 | Fail 条件 | Warn 条件 |
+|---|---|---|---|
+| `FAC-001` | `/supported` 可访问 | HTTP 非 200，或 200 但响应体不是 JSON 对象 | — |
+| `FAC-002` | 响应是 JSON 对象 | 空 body、非法 JSON、非对象（数组/字符串等） | — |
+| `FAC-003` | `kinds[]` 结构合法 | 缺失/空数组/条目缺整数 `x402Version`、非空 `scheme`、非空 `network` | — |
+| `FAC-004` | Kite 主网 `eip155:2366` 可用 | 未声明该网络，或没有 `x402Version: 2` + 配置 scheme 的条款 | — |
+| `FAC-005` | Kite 测试网 `eip155:2368` 可用 | 同上 | — |
+| `FAC-006` | 无不受支持的 Kite 条款 | 存在 Kite 条款使用非 2 版本或不在 `supportedSchemes` 的 scheme | — |
+| `FAC-007` | `signers` 元数据覆盖 EVM | — | `signers` 缺失/为空/未覆盖 `eip155` |
+
+`--config` 的 `supportedSchemes` 同样作用于 `FAC-004/005/006`。`kinds` 结构非法时 `FAC-004..006` 列入 `notEvaluated` 并说明原因。
+
+### 6.11 退出码
 
 | 退出码 | 含义 |
 |---|---|
 | `0` | 没有失败规则（警告默认不导致非零；加 `--fail-on-warn` 后警告也返回 1） |
-| `1` | 至少一条规则 fail；或 `check-manifest` 校验失败；或 Action 脚本扫描失败 |
+| `1` | 至少一条规则 fail（`scan` 或 `facilitator`）；或 `check-manifest` 校验失败；或 Action 脚本扫描失败 |
 | `2` | 用法/配置/网络/文件/支付生成错误（doctor 未能完成检查）；`--format json` 时输出 `{ "error": { "code", "message" } }` |
 
 > 对于 `scan`，**只有初始未支付请求失败**（连接失败/超时）会以退出码 2 结束；如果支付回放请求失败，会体现在报告里（`paidProbe.fetchError`，`X402-016/017` fail），退出码为 1。
@@ -459,11 +513,18 @@ bun src/cli.ts rules --format json
 - mock 卖方 clean/leaky/broken 流程；clean 路径确认上游看不到凭证；leaky 路径确认凭证被转发并回显，`X402-016` 捕获；observations 不泄露凭证值。
 - CLI 子进程真实扫描本地 mock、`--generate-payment`、`--payment`、`--fail-on-warn`、退出码与 JSON 错误；Action 脚本本地执行。
 - `check-manifest` 与官方 schema 核心规则一致（基于 commit `893a2750` 的只读核对）。
+- `facilitator` 命令：7 条 FAC 规则的全部 pass/warn/fail 分支、URL 归一化、超时、截断、非 200、非 JSON、网络错误与 CLI 退出码，使用本地 `127.0.0.1` 服务器与注入 fetch 覆盖。
+
+### 真实外部只读核验（2026-12-17，非链上结算）
+
+- **真实 facilitator `/supported`**：`bun src/cli.ts facilitator` 对 `https://facilitator.pieverse.io/v2/supported` 的只读 GET 得到 HTTP 200 JSON，8 个 kinds 中同时包含 `eip155:2366` 与 `eip155:2368`（均 `x402Version: 2, scheme: "exact"`），`signers` 含 `eip155:*`；7 条 FAC 检查全 pass。
+- **官方模板端到端扫描**：将官方 `gokite-ai/kite-x402-services`（commit `893a2750`）的 `templates/typescript-express` 本地运行（Bun 1.4.5 执行 `src/index.ts`），其 `/v1/forecast` 真实返回 HTTP 402 + `PAYMENT-REQUIRED`（由官方 `@x402/express` 2.25.0 生成）。`x402-doctor scan` 对 testnet（pieUSD, `eip155:2368`, 60s timeout）与 mainnet（USDC.e, `eip155:2366`）两个实例均给出 **15 pass / 0 warn / 0 fail**。
+- 以上两项均为只读：没有调用 `/verify` 或 `/settle`，没有提交任何签名或支付头，没有链上交易或资金移动。
 
 ### 离线模拟 / 未验证（不要当作事实）
 
 - **没有任何链上交易被签名广播或结算。** mock `/settle` 生成的 transaction 是 `keccak256` 合成 hash；响应始终带 `mock: true` / `simulated: true`，仅用于结构测试。
-- 未调用真实 `facilitator.pieverse.io`、Kite RPC、`kpass` 或任何外部 API 做端到端支付；未验证真实资金扣减/到账。
+- 未调用真实 facilitator 的 `/verify` 或 `/settle`，未在真实 Kite 链上完成支付/结算；未向 Kite RPC 发起请求；未使用 `kpass`；未验证真实资金扣减/到账。`facilitator` 命令只核对 `/supported` 的声明，不代表真实结算可用。
 - 远端卖方的 `PAYMENT-RESPONSE` 只校验结构，无法证明其来自真实 facilitator 或已上链；生产环境应自行向 facilitator/链上核验交易。
 - 远端卖方的上游日志是否泄漏凭证无法由黑盒 `scan` 观察；`X402-016` 覆盖客户端可见回显，`X402-015` 覆盖 challenge 中的敏感字段名，上游转发问题由本地 mock 上游和代码审查覆盖。
 - v1 短网络别名是本地可配置假设，不是官方确认；详见第 3 节与 `docs/VERIFICATION.md`。
@@ -490,10 +551,10 @@ bun test
 ```text
 bun test v1.4.5 (a7733435c)
 
- 180 pass
+ 202 pass
  0 fail
- 883 expect() calls
-Ran 180 tests across 10 files. [1.66s]
+ 999 expect() calls
+Ran 202 tests across 11 files. [1.63s]
 ```
 
 测试文件与覆盖面：
@@ -510,14 +571,15 @@ Ran 180 tests across 10 files. [1.66s]
 | `tests/manifest.test.ts` | 示例 manifest、缺失字段、未知键、条件规则、endpoint/category/tag 约束 |
 | `tests/cli.test.ts` | 子进程退出码、human/JSON、错误 JSON、`--fail-on-warn`、`mock` 启动/停止 |
 | `tests/action.test.ts` | `action.yml` / workflow YAML、Action 脚本本地真实执行 |
+| `tests/facilitator-check.test.ts` | URL 归一化、FAC-001..007 纯函数分支、注入 fetch、超时/截断/网络错误、本地 HTTP 服务器的 CLI 退出码与 help |
 
-测试全部只访问 `127.0.0.1` 的临时端口；不依赖外网、真实资金或任何凭证。
+测试全部只访问 `127.0.0.1` 的临时端口；不依赖外网、真实资金或任何凭证。真实 facilitator 与官方模板的只读核验是手动执行的可选步骤（见 §6.10 与 `docs/VERIFICATION.md`），不在 `bun test` 中。
 
 ---
 
 ## 13. Roadmap
 
-- **v0.2（只读 live 核验，默认关闭）**：通过可选 RPC `eth_call` / `eth_chainId` 核对真实部署的 token `name()` / `version()` / `DOMAIN_SEPARATOR` 与 facilitator `/supported` 能力；仅在显式启用时联网，保持离线测试默认路径。
+- **v0.2（只读链上核验，默认关闭）**：通过可选 RPC `eth_call` / `eth_chainId` 核对真实部署的 token `name()` / `version()` / `DOMAIN_SEPARATOR`；仅在显式启用时联网，保持离线测试默认路径。（facilitator `/supported` 的只读检查已在 v0.1.0 的 `facilitator` 命令中实现。）
 - **真实 Kite testnet 手动验收脚本**：用 `kpass sandbox` + pieUSD 做可选付费冒烟测试（不纳入离线 `bun test`），产出带链上交易证据的报告。
 - **SARIF 输出**与 GitHub code scanning 集成；`--format sarif`。
 - **更多规则**：付费后响应缓存/CORS 暴露头检查、`X-Payment-Required` 兼容头、多个 endpoint 的 manifest 批量扫描、对 facilitator `/verify` 的显式兼容探测。

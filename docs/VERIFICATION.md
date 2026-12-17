@@ -1,11 +1,12 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**没有被验证**。最后更新：2026-12-16（开发期只读核对）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-17（新增真实 facilitator `/supported` 与官方模板本地扫描的只读核验记录）。
 
 ## 1. 开发与核对方式
 
 - 开发在本地完成：没有创建 GitHub 仓库、没有 push、没有向任何外部服务发布内容、没有使用真实资金。
-- 运行时代码与全部测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock。
+- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock。
+- 唯一的对外网络访问是显式运行的 `facilitator` 命令：单次只读 `GET <facilitator>/supported`（不调用 `/verify` `/settle`，不携带凭证，不广播交易）。2026-12-17 已手动执行并记录于 §2.2。
 - 事实核对来源分三类：
   1. **Kite 官方文档**（本地保存的文档快照，`docs.gokite.ai`）；
   2. **Kite 官方/官方组织仓库** `gokite-ai/kite-x402-services`（通过只读 GitHub API 读取 README 与 `schema/service.schema.json`，核对时 `main` commit `893a27509648b660bbba626b0da59619a94f04ab`）；
@@ -39,6 +40,32 @@
 | Facilitator base | `https://facilitator.pieverse.io/v2` | 同左 | 官方仓库 README（未在运行时访问） |
 | 主网资产 EIP-55 | `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`（合法校验和） | `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A`（合法校验和） | 官方写法与本仓库 Keccak/EIP-55 计算结果一致 |
 
+### 2.2 真实只读核验记录（2026-12-17）
+
+以下两项为 2026-12-17 在本机手动执行的真实结果；它们**不在** `bun test` 中（自动化测试保持完全离线）。两项都只读，没有调用 `/verify` 或 `/settle`，没有提交签名/支付头，没有链上交易或资金移动。
+
+**(a) 真实 facilitator `/supported`（`bun src/cli.ts facilitator`）**
+
+- 请求：`GET https://facilitator.pieverse.io/v2/supported`（默认 URL 即 `DEFAULT_FACILITATOR_URL`；脚本 `scripts/verify-live.sh` 可复跑）。
+- 响应：HTTP 200，`content-type: application/json`，body 为 JSON 对象，键为 `kinds`、`extensions`、`signers`。
+- `kinds` 共 8 条，其中与 Kite 相关的两条为：
+  - `{"x402Version": 2, "scheme": "exact", "network": "eip155:2368"}`
+  - `{"x402Version": 2, "scheme": "exact", "network": "eip155:2366"}`
+- `signers` 键为 `["eip155:*"]`，值为两个 EVM 签名地址数组。
+- 结论：`FAC-001`..`FAC-007` 全部 `pass`（7 pass / 0 warn / 0 fail，退出码 0）。
+- 这证实：真实公开 facilitator 同时声明了 Kite 主网与测试网的 x402 v2 `exact` 支持；与 `src/config.ts` 中的两个 CAIP-2 网络 ID 一致。**不证实**其 `/verify` `/settle` 对本项目生成的载荷可用（未调用）。
+
+**(b) 官方 Express 模板本地扫描（`gokite-ai/kite-x402-services`，commit `893a27509648b660bbba626b0da59619a94f04ab`）**
+
+- 在临时目录克隆官方仓库，`templates/typescript-express` 执行 `npm ci`（安装 `@x402/core` / `@x402/evm` / `@x402/express` 2.25.0、`express` 5.2.1），并用 Bun 1.4.5 运行 `src/index.ts`（Node 下因本机 IPv6 连接超时未能初始化 facilitator，改用 `bun src/index.ts` 后正常）。
+- 启动环境：`PAY_TO=0xf3717C91c424BbCF7AE96E0A105253E985c616de`（测试地址，无私钥资金），`UPSTREAM_URL=https://api.open-meteo.com`，`PRICE_USD=0.001/0.002`，`PORT=18080/18081`，分别以 `KITE_NETWORK=testnet` 与 `KITE_NETWORK=mainnet` 启动。模板启动日志确认 `network eip155:2368` / `eip155:2366`。
+- 未支付 `GET /v1/forecast?...` 真实返回 `HTTP 402 Payment Required`，带官方 SDK 生成的 `PAYMENT-REQUIRED`（base64 JSON）响应头；body 为 `{}`。
+- 对该响应执行 `bun src/cli.ts scan <url>`（未携带任何支付凭证）：
+  - testnet：`x402Version: 2`，option `{scheme: "exact", network: "eip155:2368", amount: "1000000000000000", asset: "0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, extra: {name: "pieUSD", version: "1"}}` → **15 pass / 0 warn / 0 fail**（退出码 0）。
+  - mainnet：`x402Version: 2`，option `{scheme: "exact", network: "eip155:2366", amount: "2000", asset: "0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, extra: {name: "Bridged USDC (Kite AI)", version: "2"}}` → **15 pass / 0 warn / 0 fail**（退出码 0）。
+- 这证实：内置的 Kite 网络 ID、资产地址、EIP-712 `name/version` 与官方模板/SDK 实际输出的 402 challenge 一致；v2 `PAYMENT-REQUIRED` header 解析与规则在真实官方产物上工作正常。
+- 未做：未对模板发起携带支付头的请求（`--generate-payment` 等），因此未触发官方模板向真实 facilitator 调用 `/verify` `/settle`，也未向上游转发或产生任何结算。
+
 ## 3. 协议约定与依据等级
 
 | 约定 | 本仓库做法 | 依据等级 |
@@ -60,7 +87,7 @@
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，180 pass / 0 fail）
+### 4.1 本地测试已验证（`bun test`，202 pass / 0 fail）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
@@ -72,6 +99,7 @@
 - CLI 子进程真实执行：退出码 0/1/2、JSON 错误、human 输出、`--generate-payment`、`--payment`、`--fail-on-warn`、`check-manifest`、`mock` 启停。
 - `scripts/action-scan.sh` 本地执行（clean exit 0；leaky + generate-payment exit 1；GITHUB_OUTPUT 与报告文件）。
 - `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
+- `facilitator` 只读检查：`FAC-001`..`FAC-007` 的 pass/warn/fail 全部分支、URL 归一化、超时、body 截断、非 200、非 JSON、网络错误（`FETCH_FAILED`）、本地 HTTP 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/facilitator-check.test.ts`，22 tests）。
 
 ### 4.2 离线模拟（明确不是链上事实）
 
@@ -83,7 +111,7 @@
 ### 4.3 未验证 / 需要真实环境确认
 
 - 未对 `rpc.gokite.ai` / `rpc-testnet.gokite.ai` 发起 RPC；未读取链上 token 合约的 `name()` / `version()` / `DOMAIN_SEPARATOR()` 做独立确认。
-- 未访问或调用 `https://facilitator.pieverse.io/v2`；mock facilitator 的请求/响应形状与错误码是本地约定，不保证与真实 Pieverse facilitator 完全一致。
+- 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或示例 workflow（本地脚本逻辑已测，`oven-sh/setup-bun@v2`、`actions/checkout@v4`、`actions/upload-artifact@v4` 未在本地验证）。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
@@ -94,6 +122,10 @@
 ```bash
 # 全部离线测试（只使用 localhost 临时端口）
 bun test
+
+# 真实 facilitator 只读检查（需要网络；单次 GET /supported）
+bun src/cli.ts facilitator
+# 或：bash scripts/verify-live.sh
 
 # 本地 mock 演示
 bun src/cli.ts mock --port 4020
