@@ -8,6 +8,12 @@ import {
   type KiteNetwork,
 } from './config.ts';
 import { DoctorOperationalError } from './errors.ts';
+import {
+  DEFAULT_FACILITATOR_URL,
+  checkFacilitatorSupported,
+  formatFacilitatorHumanReport,
+  formatFacilitatorJsonReport,
+} from './facilitator-check.ts';
 import { checkManifestFile, type ManifestCheckResult } from './manifest.ts';
 import { startMockServer } from './mock.ts';
 import { formatHumanReport, formatJsonReport } from './report.ts';
@@ -29,6 +35,7 @@ USAGE
   x402-doctor scan <url> [options]
   x402-doctor mock [options]
   x402-doctor check-manifest <service.yaml> [--format human|json]
+  x402-doctor facilitator [--url <url>] [options]
   x402-doctor rules [--format human|json]
   x402-doctor --help | --version
 
@@ -51,6 +58,13 @@ MOCK OPTIONS (LOCAL MOCK ONLY — no on-chain settlement)
   --amount <units>         atomic token amount (default 0.001 token in base units)
   --max-timeout <sec>      maxTimeoutSeconds advertised by the mock seller (default 60)
 
+FACILITATOR OPTIONS (READ-ONLY LIVE CHECK — single GET /supported)
+  --url <url>              facilitator base URL (default: ${DEFAULT_FACILITATOR_URL});
+                           a URL already ending in /supported is used as-is
+  --format human|json      human report (default) or machine-readable JSON
+  --timeout <ms>           request timeout (default 8000)
+  --config <file>          JSON config overrides (chains, supportedSchemes)
+
 EXIT CODES
   0  no failed rules (warnings allowed unless --fail-on-warn)
   1  at least one failed rule, or an invalid manifest
@@ -65,7 +79,7 @@ SCOPE
 const SCAN_HELP = `x402-doctor scan <url> [options]
 
 Fetches the URL once without a credential (expects HTTP 402 + challenge),
-runs the stable rule set X402-001..X402-015, and optionally replays a paid
+runs the stable rule set X402-001..X402-017, and optionally replays a paid
 request for X402-016 (no credential echo) and X402-017 (HTTP 200 +
 structurally valid PAYMENT-RESPONSE).
 
@@ -101,6 +115,33 @@ Starts one localhost HTTP server exposing:
   --max-timeout <sec>    default 60
 
 No transaction is broadcast. Settlement responses are marked mock/simulated.
+`;
+
+const FACILITATOR_HELP = `x402-doctor facilitator [options]
+
+Performs ONE read-only HTTP GET to <facilitator>/supported and checks that the
+facilitator advertises x402 v2 exact support for the Kite networks:
+
+  FAC-001  /supported reachable with HTTP 200 JSON
+  FAC-002  response body is a JSON object
+  FAC-003  kinds[] entries have integer x402Version, non-empty scheme and network
+  FAC-004  Kite mainnet eip155:2366 advertised as x402Version 2 + configured scheme
+  FAC-005  Kite testnet eip155:2368 advertised as x402Version 2 + configured scheme
+  FAC-006  no Kite entry uses an unsupported x402Version or scheme
+  FAC-007  signers metadata covers EVM (warn only)
+
+  --url <url>              facilitator base URL (default: ${DEFAULT_FACILITATOR_URL})
+  --format human|json
+  --timeout <ms>
+  --config <file>
+
+This command never calls /verify or /settle, never signs or broadcasts a
+payment, and proves nothing about on-chain settlement.
+
+Examples:
+  x402-doctor facilitator
+  x402-doctor facilitator --url ${DEFAULT_FACILITATOR_URL} --format json
+  x402-doctor facilitator --url http://127.0.0.1:4020
 `;
 
 function parseArgs(
@@ -341,6 +382,36 @@ function runCheckManifest(args: string[]): number {
   }
 }
 
+async function runFacilitator(args: string[]): Promise<number> {
+  const parsed = parseArgs(args, ['format', 'timeout', 'url', 'config'], ['help']);
+  if (parsed.flags.has('help')) {
+    process.stdout.write(FACILITATOR_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 0) {
+    throw new CliUsageError('facilitator takes no positional arguments');
+  }
+  const format = parseFormat(parsed.values.format);
+  const timeoutMs = parseIntOption(parsed.values.timeout, 'timeout', 8000, 1, 600_000);
+  try {
+    const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
+    const report = await checkFacilitatorSupported({
+      url: parsed.values.url ?? DEFAULT_FACILITATOR_URL,
+      timeoutMs,
+      config,
+    });
+    if (format === 'json') {
+      process.stdout.write(`${formatFacilitatorJsonReport(report)}\n`);
+    } else {
+      process.stdout.write(formatFacilitatorHumanReport(report));
+    }
+    return report.summary.fail > 0 ? 1 : 0;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
 function runRules(args: string[]): number {
   const parsed = parseArgs(args, ['format'], ['help']);
   if (parsed.flags.has('help')) {
@@ -454,6 +525,8 @@ export async function main(argv: string[]): Promise<number> {
         return await runMock(argv.slice(1));
       case 'check-manifest':
         return runCheckManifest(argv.slice(1));
+      case 'facilitator':
+        return await runFacilitator(argv.slice(1));
       case 'rules':
         return runRules(argv.slice(1));
       default:
