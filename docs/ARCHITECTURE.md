@@ -4,7 +4,7 @@
 
 ## 1. 设计目标
 
-1. **离线可复现**：零运行时依赖，不使用 RPC/钱包/外网；测试只访问 localhost mock。
+1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`rules` 不访问外部网络；两个显式只读联网命令 `facilitator` 与 `chain-check` 仅在用户运行时访问外部 HTTP/RPC，且均为只读。
 2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-017`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。
 3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
 4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
@@ -21,10 +21,11 @@
 | `src/facilitator.ts` | 无状态的 `verifyExactEvmPayment`：requirements/payload 校验、EIP-712 验签、时间窗、重放；`mockTransactionHash`。 |
 | `src/mock.ts` | `Bun.serve` 本地服务器：facilitator、clean/leaky/broken 卖方、mock 上游、观测与重置；持有 `MockState`。 |
 | `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
+| `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、JSON-RPC 2.0 调用（仅 `eth_chainId` 与 `eth_call`）、`checkChain`（`CHAIN-001`..`CHAIN-007`，可注入 fetch）与人类/JSON 报告格式化；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放 → 回显检测 → 规则评估 → 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发、退出码与 JSON 错误输出。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`facilitator`/`chain-check`/`rules`）、退出码与 JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -73,6 +74,28 @@ scanUrl(options)
 
 - 逐选项规则先对每个 accept 产出子状态，再按 `fail > warn > pass` 聚合；`evidence.options[]` 保留每项细节。
 - 证据只放公开协议信息、解析结果、计算出的摘要/separator 与错误码；不包含任何凭证值或凭证指纹。
+
+### 3.4 `checkChain` 数据流（只读 JSON-RPC）
+
+```
+checkChain(options)
+  ├─ 解析 network（默认 testnet eip155:2368；支持 mainnet/eip155:2366 与别名）
+  ├─ 解析 rpcUrl（默认主网 https://rpc.gokite.ai / 测试网 https://rpc-testnet.gokite.ai；--rpc 覆盖）
+  ├─ 本地计算 expectedDomainSeparator（src/crypto/eip712.ts，verifyingContract = config.asset）
+  ├─ POST eth_chainId（JSON-RPC 2.0；AbortController 超时；redirect: manual；body ≤ 64 KiB）
+  │     ├─ 校验 HTTP 200、JSON 对象、jsonrpc="2.0"、id 匹配、无 error、result 为 hex quantity
+  │     ├─ 失败 → CHAIN-001 fail；CHAIN-002..CHAIN-007 列入 notEvaluated，不再发 eth_call
+  │     └─ 成功 → CHAIN-001 pass；继续 CHAIN-002（chainId 与配置比对，不匹配也继续读取 token）
+  ├─ 依次 POST eth_call({to: asset, data: selector}, "latest") ×5：
+  │     name() / version() / decimals() / DOMAIN_SEPARATOR() / symbol()
+  │     └─ 解码：动态 string、bytes32 string、bytes32、uint256；空/畸形返回结构化错误
+  ├─ 规则：CHAIN-003 name、CHAIN-004 version（revert/空 → warn）、CHAIN-005 decimals、
+  │        CHAIN-006 DOMAIN_SEPARATOR 与本地期望逐字节比较、CHAIN-007 symbol（仅 warn）
+  └─ ChainCheckReport（target / scope / rpc 状态 / onChain 摘要 / findings / notEvaluated / summary）
+```
+
+- 传输层失败（fetch 拒绝、超时、读取 body 失败）抛 `DoctorOperationalError(FETCH_FAILED)` → CLI 退出码 2；RPC 可达但 HTTP 非 200 / 非法 JSON / JSON-RPC error / 截断 / 规则不一致进入报告，有 fail 时退出码 1；仅 warn 时退出码 0。
+- 只使用 `eth_chainId` 与 `eth_call`，从不调用 `eth_sendRawTransaction`、`personal_*`、`eth_sign` 等写/签名方法，不发送任何凭证或 API key 请求头。
 
 ## 4. 支付构造与验签
 
@@ -142,9 +165,10 @@ POST/GET /v1/weather or /v1/leaky
 4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
 5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
 6. **仅 http/https**：其他协议直接拒绝。
-7. **默认不联网**：自动化测试与 `scan`/`mock`/`check-manifest`/`rules` 不对任何外部域名发请求；测试全部使用 `127.0.0.1` 临时端口。唯一例外是显式运行的 `facilitator` 命令：仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次只读 `GET`，不调用 `/verify` `/settle`，不发送凭证，不广播交易。
+7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`rules` 不对任何外部域名发请求。显式联网只允许两个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向配置的 RPC（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`）发送 JSON-RPC `eth_chainId` 与 `eth_call(latest)`，不签名、不广播交易、不发送凭证。
 8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
 9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
+10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`，使用带密钥的第三方 RPC 时请将报告视为敏感信息。
 
 ## 7. 扩展规则
 
@@ -157,3 +181,5 @@ POST/GET /v1/weather or /v1/leaky
 5. 更新 README 规则表与 `rules` 输出测试（ID 数量/顺序断言在 `tests/cli.test.ts`）。
 
 规则 ID 只增不改；更改语义时请新增 ID 或提升主版本。
+
+`CHAIN-001`..`CHAIN-007` 在 `src/chain-check.ts` 中独立维护（不复用 `src/rules.ts` 的 `RuleContext`）；新增链上检查时沿用稳定 `CHAIN-` ID、`pass/warn/fail` + `evidence` 结构与只读 JSON-RPC 白名单，并在 `tests/chain-check.test.ts` 与 README §7.1 同步补充。

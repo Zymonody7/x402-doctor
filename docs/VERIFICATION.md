@@ -1,12 +1,12 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-17（新增真实 facilitator `/supported` 与官方模板本地扫描的只读核验记录）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-18（新增 `chain-check` 对真实 Kite testnet/mainnet RPC 的只读链上核验记录，见 §2.3）。
 
 ## 1. 开发与核对方式
 
 - 开发在本地完成：没有创建 GitHub 仓库、没有 push、没有向任何外部服务发布内容、没有使用真实资金。
-- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock。
-- 唯一的对外网络访问是显式运行的 `facilitator` 命令：单次只读 `GET <facilitator>/supported`（不调用 `/verify` `/settle`，不携带凭证，不广播交易）。2026-12-17 已手动执行并记录于 §2.2。
+- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` 注入离线 fetch。
+- 对外网络访问只有两个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）与 `chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId` + `eth_call(..., "latest")`，不签名、不广播、不携带凭证；2026-12-18 记录于 §2.3）。
 - 事实核对来源分三类：
   1. **Kite 官方文档**（本地保存的文档快照，`docs.gokite.ai`）；
   2. **Kite 官方/官方组织仓库** `gokite-ai/kite-x402-services`（通过只读 GitHub API 读取 README 与 `schema/service.schema.json`，核对时 `main` commit `893a27509648b660bbba626b0da59619a94f04ab`）；
@@ -26,6 +26,7 @@
 | Kite Docs — Network Information | <https://docs.gokite.ai/kite-chain/1-getting-started/network-information.md> | Kite 测试网 chain ID 2368、主网 chain ID 2366（页面列出 Chain ID: 2368 / 2366）。 |
 | `gokite-ai/kite-x402-services` README | <https://github.com/gokite-ai/kite-x402-services>（commit `893a2750`） | “Kite network reference”表：主网 `eip155:2366`、USDC.e（6 decimals）、EIP-712 `Bridged USDC (Kite AI)` v2；测试网 `eip155:2368`、pieUSD（18 decimals）、EIP-712 `pieUSD` v1；facilitator `https://facilitator.pieverse.io/v2`（且说明 `/v2` 后缀不能丢）；v2 `PAYMENT-REQUIRED` 解码示例含 `amount`、CAIP-2、`payTo`、`maxTimeoutSeconds`、`extra`；流程图中 `402 + PAYMENT-REQUIRED`、`PAYMENT-SIGNATURE`、`200 + PAYMENT-RESPONSE (tx hash)`；先确认上游成功再 settle 的建议。 |
 | `gokite-ai/kite-x402-services` schema | <https://github.com/gokite-ai/kite-x402-services/blob/893a27509648b660bbba626b0da59619a94f04ab/schema/service.schema.json> | `service.yaml` 校验规则（`src/manifest.ts`）：必填字段、允许键、`schema: 1`、正则/长度、枚举、条件 `status`/`network`/`base_url`、endpoints、categories、tags、source。 |
+| `gokite-ai/kite-x402-services` 模板 `kite.ts` | 本地只读核对 `/tmp/kite_research/repos/kite-x402-services/templates/typescript-express/src/kite.ts`（commit `893a2750`） | `chain-check` 默认 RPC：主网 `https://rpc.gokite.ai`、测试网 `https://rpc-testnet.gokite.ai`；并交叉确认 asset、symbol、decimals、EIP-712 name/version 与该模板常量一致。 |
 
 ### 2.1 已核实的 Kite 常量
 
@@ -37,8 +38,10 @@
 | decimals | 6 | 18 | 官方文档（主网）+ 官方仓库 README（两者） |
 | EIP-712 `name` | `Bridged USDC (Kite AI)` | `pieUSD` | 官方仓库 README + 社区参考模板交叉核对 |
 | EIP-712 `version` | `2` | `1` | 官方仓库 README + 社区参考模板交叉核对 |
-| Facilitator base | `https://facilitator.pieverse.io/v2` | 同左 | 官方仓库 README（未在运行时访问） |
+| Facilitator base | `https://facilitator.pieverse.io/v2` | 同左 | 官方仓库 README；2026-12-17 只读 GET `/supported` 成功 |
+| 默认 RPC | `https://rpc.gokite.ai` | `https://rpc-testnet.gokite.ai` | 官方仓库模板 `templates/typescript-express/src/kite.ts`（只读核对）；2026-12-18 只读 `eth_chainId` 实测可达 |
 | 主网资产 EIP-55 | `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`（合法校验和） | `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A`（合法校验和） | 官方写法与本仓库 Keccak/EIP-55 计算结果一致 |
+| 链上 `DOMAIN_SEPARATOR()` | `0x5d955afb663de40bd0780e115f3d5fa9ad612419f55c0c4a177f40b4f0f69a6d` | `0x05232467797ecde6282391272b5d100ae7d753bdd45f3ff4f895b5c32e76b182` | 2026-12-18 只读 `eth_call` 实测，与本地 EIP-712 计算逐字节一致（§2.3） |
 
 ### 2.2 真实只读核验记录（2026-12-17）
 
@@ -66,6 +69,52 @@
 - 这证实：内置的 Kite 网络 ID、资产地址、EIP-712 `name/version` 与官方模板/SDK 实际输出的 402 challenge 一致；v2 `PAYMENT-REQUIRED` header 解析与规则在真实官方产物上工作正常。
 - 未做：未对模板发起携带支付头的请求（`--generate-payment` 等），因此未触发官方模板向真实 facilitator 调用 `/verify` `/settle`，也未向上游转发或产生任何结算。
 
+### 2.3 只读链上核验记录（2026-12-18）
+
+以下为 2026-12-18 在本机手动执行的真实只读 RPC 结果；**不在** `bun test` 中（自动化测试保持完全离线，使用本地 mock JSON-RPC 与注入 fetch）。执行命令：
+
+```bash
+bun src/cli.ts chain-check --network testnet
+bun src/cli.ts chain-check --network mainnet
+```
+
+每个网络只发送 1 次 `eth_chainId` + 5 次 `eth_call`（`to` = config.asset，block tag `latest`；selectors `name()` `0x06fdde03`、`version()` `0x54fd4d50`、`decimals()` `0x313ce567`、`DOMAIN_SEPARATOR()` `0x3644e515`、`symbol()` `0x95d89b41`）。所有 12 次请求均返回 HTTP 200、`content-type: application/json`、body 未截断。未签名、未广播交易、未发送任何凭证。前置可达性检查用 `curl -4` 对两个 RPC 各发过一次 `eth_chainId`，同样返回 200。
+
+**(a) 测试网 `eip155:2368` — `https://rpc-testnet.gokite.ai`，资产 pieUSD `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A`**
+
+| 调用 | 观测结果 |
+|---|---|
+| `eth_chainId` | `0x940` = 2368（与配置一致） |
+| `name()` | 动态 ABI string `"pieUSD"`（与配置一致） |
+| `version()` | HTTP 200，但 JSON-RPC error `{"code":-32000,"message":"execution reverted"}`（无返回值） |
+| `decimals()` | `0x12` = 18（与配置一致） |
+| `symbol()` | 动态 ABI string `"pieUSD"`（与配置一致） |
+| `DOMAIN_SEPARATOR()` | `0x05232467797ecde6282391272b5d100ae7d753bdd45f3ff4f895b5c32e76b182` |
+| 本地计算期望值 | `0x05232467797ecde6282391272b5d100ae7d753bdd45f3ff4f895b5c32e76b182`（name=`pieUSD`, version=`"1"`, chainId=2368, verifyingContract=pieUSD 合约）→ 逐字节一致 |
+
+- 检查结果：`CHAIN-001/002/003/005/006/007` pass；`CHAIN-004` warn（`version()` 调用返回 JSON-RPC 错误，合约可能未实现/未暴露 `version()`）→ **6 pass / 1 warn / 0 fail**，退出码 0。
+- 差异分析：pieUSD 合约的 `version()` selector 会 revert（实测 JSON-RPC error `-32000`），因此无法直接读取 version 字符串；但链上 `DOMAIN_SEPARATOR()` 与本地按配置 `version: "1"` 计算的值逐字节相同，说明其 EIP-712 域确实使用 `version = "1"`。该差异被 `CHAIN-004` 如实记为 warn，**不修改**内置配置（`src/config.ts` 的 `pieUSD` / version `"1"` 与链上 domain separator 一致）；若未来 `DOMAIN_SEPARATOR()` 不再匹配，`CHAIN-006` 会 fail。
+
+**(b) 主网 `eip155:2366` — `https://rpc.gokite.ai`，资产 USDC.e `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`**
+
+| 调用 | 观测结果 |
+|---|---|
+| `eth_chainId` | `0x93e` = 2366（与配置一致） |
+| `name()` | 动态 ABI string `"Bridged USDC (Kite AI)"`（与配置一致） |
+| `version()` | 动态 ABI string `"2"`（与配置一致） |
+| `decimals()` | `0x06` = 6（与配置一致） |
+| `symbol()` | 动态 ABI string `"USDC.e"`（与配置一致） |
+| `DOMAIN_SEPARATOR()` | `0x5d955afb663de40bd0780e115f3d5fa9ad612419f55c0c4a177f40b4f0f69a6d` |
+| 本地计算期望值 | `0x5d955afb663de40bd0780e115f3d5fa9ad612419f55c0c4a177f40b4f0f69a6d`（name=`Bridged USDC (Kite AI)`, version=`"2"`, chainId=2366, verifyingContract=USDC.e 合约）→ 逐字节一致 |
+
+- 检查结果：`CHAIN-001`..`CHAIN-007` 全部 pass → **7 pass / 0 warn / 0 fail**，退出码 0。内置主网常量与真实部署一致，无需修改配置。
+
+**边界与说明：**
+
+- 本次只读核验覆盖：RPC 可达性、`eth_chainId`、token `name()` / `version()`（仅主网可读）/ `decimals()` / `symbol()` / `DOMAIN_SEPARATOR()` 与本地 EIP-712 实现的逐字节一致性。
+- 仍未验证：未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上实际可执行（需要签名/交易，本次明确不做），未做真实支付/结算，未使用 `kpass`，未在托管 runner 上运行 Action/workflow，密码学实现未做外部审计。
+- 结果是 2026-12-18 对公共 RPC 的一次时间点观测（`latest`）；未独立验证 RPC 运营方或节点软件的可信度，也不保证未来状态不变。
+
 ## 3. 协议约定与依据等级
 
 | 约定 | 本仓库做法 | 依据等级 |
@@ -79,7 +128,7 @@
 | facilitator `/verify`、`/settle` 请求体 `{ x402Version, paymentPayload, paymentRequirements }` | mock 实现采用此形状 | 社区参考实现（Axum/Hono）+ x402 v2 约定；**mock 专属简化**，未声称与 `facilitator.pieverse.io/v2` 完全一致 |
 | `PAYMENT-SIGNATURE` 可被 mock 真实验签 | 因 mock 使用同一本地载荷约定 | 本地测试；**未在真实 Kite facilitator 上验证** |
 | `verifyingContract = asset` 而非 `payTo` | EIP-712 域与 domain separator 均使用 `asset` | EIP-712 / EIP-3009 语义；官方 README 的 EIP-712 提示与社区参考 |
-| Kite 主网/测试网 EIP-712 域的具体值 | 内置默认 | 官方仓库 README（最强可用公开来源）；未通过真实 RPC `eth_call` 独立读取合约验证 |
+| Kite 主网/测试网 EIP-712 域的具体值 | 内置默认：主网 name `Bridged USDC (Kite AI)` / version `2`，测试网 name `pieUSD` / version `1` | 官方仓库 README；2026-12-18 `chain-check` 在真实 RPC 上只读核实 `name()`、`decimals()`、`symbol()` 与链上 `DOMAIN_SEPARATOR()` 均与本地计算一致；主网 `version()` 返回 `"2"`，测试网 `version()` revert 但 domain separator 与 version `"1"` 的本地计算完全一致（§2.3） |
 | v1 Kite 短名 | `kite` / `kite-mainnet` → 2366，`kite-testnet` → 2368（可配置） | **本地假设**；官方资料未给出 Kite 的 v1 短名，请按实际客户端覆盖 `v1Aliases` |
 | `warnAboveWholeTokens = 10,000` | 仅 warn | 本地启发式，不是官方限额 |
 | timeout 1–300 秒、scheme 默认 `exact` | 默认配置，可覆盖 | 本地策略；Kite Passport 使用 `exact` 有官方文档依据（“Passport pays with the x402 exact scheme”） |
@@ -87,7 +136,7 @@
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，202 pass / 0 fail）
+### 4.1 本地测试已验证（`bun test`，248 pass / 0 fail，12 个测试文件）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
@@ -100,32 +149,39 @@
 - `scripts/action-scan.sh` 本地执行（clean exit 0；leaky + generate-payment exit 1；GITHUB_OUTPUT 与报告文件）。
 - `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
 - `facilitator` 只读检查：`FAC-001`..`FAC-007` 的 pass/warn/fail 全部分支、URL 归一化、超时、body 截断、非 200、非 JSON、网络错误（`FETCH_FAILED`）、本地 HTTP 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/facilitator-check.test.ts`，22 tests）。
+- `chain-check` 只读链上核验：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256、空/畸形/越界数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支（chainId 不匹配、name/version/decimals/domain separator 不匹配、version revert/空返回仅 warn、symbol 仅 warn）、JSON-RPC 2.0 信封错误、HTTP 非 200、非法 JSON、截断、超时与网络错误（`FETCH_FAILED`）、请求形状断言（POST JSON-RPC、仅 `eth_chainId`+`eth_call`、无凭证头、`redirect: "manual"`）、报告格式化与本地 mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/chain-check.test.ts`，46 tests）。
 
 ### 4.2 离线模拟（明确不是链上事实）
 
 - mock `/settle` 返回的 `transaction` 是 `keccak256` 合成 hash，不是链上交易；没有签名广播。
-- mock 交易所有 `mock: true`、`simulated: true`；报告 `scope.onChainSettlementVerified = false`，`mockSettlementObserved` 仅在响应带 mock/simulated 标记时为 true。
+- mock 交易所有 `mock: true`、`simulated: true`；报告 `scope.onChainSettlementVerified = false`，`mockSettlementObserved` 仅在响应带 mock/simulated 标记时为 true。`chain-check` 报告固定 `scope = { liveReadOnly: true, mutationsPerformed: false, onChainSettlementVerified: false, transactionsBroadcast: false }`。
+- `tests/chain-check.test.ts` 中的 RPC 响应由测试用本地 ABI 编码器与 `domainSeparatorHex` 构造的 mock JSON-RPC 服务器/注入 fetch 提供，明确是模拟数据，不是链上事实。
 - mock payee 地址与 payer 地址都由公开测试字符串派生，任何人可推导私钥；**从未也不应接收真实资金**。
 - 没有使用 `kpass`、Kite Passport session、真实 pieUSD faucet 或任何真实支付凭证。
 
 ### 4.3 未验证 / 需要真实环境确认
 
-- 未对 `rpc.gokite.ai` / `rpc-testnet.gokite.ai` 发起 RPC；未读取链上 token 合约的 `name()` / `version()` / `DOMAIN_SEPARATOR()` 做独立确认。
+- 2026-12-18 已通过 `chain-check` 对 `https://rpc-testnet.gokite.ai` 与 `https://rpc.gokite.ai` 做只读 RPC 核验（`eth_chainId`、`name()`、`version()`、`decimals()`、`symbol()`、`DOMAIN_SEPARATOR()`，见 §2.3）；**未**做任何写操作。测试网 `version()` 实测返回 `-32000 execution reverted`，仅 `DOMAIN_SEPARATOR()` 一致性间接确认其 EIP-712 `version = "1"`；未验证 token 合约源码、代理实现或升级状态，未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上可执行。
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
-- 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未验证 USDC.e / pieUSD 的实际扣款与到账。
+- 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或示例 workflow（本地脚本逻辑已测，`oven-sh/setup-bun@v2`、`actions/checkout@v4`、`actions/upload-artifact@v4` 未在本地验证）。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
+- 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
 - 自定义密码学实现未做外部审计。
 
 ## 5. 复核命令
 
 ```bash
-# 全部离线测试（只使用 localhost 临时端口）
+# 全部离线测试（只使用 localhost 临时端口与离线注入 fetch）
 bun test
 
 # 真实 facilitator 只读检查（需要网络；单次 GET /supported）
 bun src/cli.ts facilitator
 # 或：bash scripts/verify-live.sh
+
+# 真实 Kite RPC 只读链上核验（需要网络；每个网络 1 次 eth_chainId + 5 次 eth_call；不签名/不广播）
+bun src/cli.ts chain-check --network testnet
+bun src/cli.ts chain-check --network mainnet --format json
 
 # 本地 mock 演示
 bun src/cli.ts mock --port 4020
