@@ -9,6 +9,13 @@ import {
 } from './config.ts';
 import { DoctorOperationalError } from './errors.ts';
 import {
+  DEFAULT_CHAIN_CHECK_NETWORK,
+  DEFAULT_RPC_URLS,
+  checkChain,
+  formatChainHumanReport,
+  formatChainJsonReport,
+} from './chain-check.ts';
+import {
   DEFAULT_FACILITATOR_URL,
   checkFacilitatorSupported,
   formatFacilitatorHumanReport,
@@ -36,6 +43,7 @@ USAGE
   x402-doctor mock [options]
   x402-doctor check-manifest <service.yaml> [--format human|json]
   x402-doctor facilitator [--url <url>] [options]
+  x402-doctor chain-check [--network <net>] [--rpc <url>] [options]
   x402-doctor rules [--format human|json]
   x402-doctor --help | --version
 
@@ -65,13 +73,25 @@ FACILITATOR OPTIONS (READ-ONLY LIVE CHECK — single GET /supported)
   --timeout <ms>           request timeout (default 8000)
   --config <file>          JSON config overrides (chains, supportedSchemes)
 
+CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId + eth_call only)
+  --network <net>          eip155:2368 (default, testnet/pieUSD) or eip155:2366
+                           (mainnet/USDC.e); aliases: testnet, mainnet
+  --rpc <url>              JSON-RPC endpoint override (defaults: testnet
+                           ${DEFAULT_RPC_URLS['eip155:2368']}, mainnet ${DEFAULT_RPC_URLS['eip155:2366']})
+  --format human|json      human report (default) or machine-readable JSON
+  --timeout <ms>           per-request timeout (default 8000)
+  --config <file>          JSON config overrides (chains: asset, decimals, eip712, symbol)
+
 EXIT CODES
   0  no failed rules (warnings allowed unless --fail-on-warn)
   1  at least one failed rule, or an invalid manifest
   2  usage, network, file or offline payment-generation error
 
 SCOPE
-  Static/offline checks only. The doctor never broadcasts a transaction.
+  scan/mock/check-manifest/rules are offline and never broadcast a transaction.
+  Explicit facilitator (single GET /supported) and chain-check (read-only
+  JSON-RPC eth_chainId/eth_call) contact external hosts; neither signs,
+  broadcasts, nor mutates chain state, and neither proves on-chain settlement.
   PAYMENT-RESPONSE is shape-checked; mock settlement responses carry
   mock:true / simulated:true and prove nothing about on-chain settlement.
 `;
@@ -142,6 +162,40 @@ Examples:
   x402-doctor facilitator
   x402-doctor facilitator --url ${DEFAULT_FACILITATOR_URL} --format json
   x402-doctor facilitator --url http://127.0.0.1:4020
+`;
+
+const CHAIN_CHECK_HELP = `x402-doctor chain-check [options]
+
+Performs READ-ONLY JSON-RPC calls (eth_chainId and eth_call) against a Kite
+RPC endpoint and checks the configured settlement token contract:
+
+  CHAIN-001  RPC reachable; eth_chainId returns a valid JSON-RPC 2.0 result
+  CHAIN-002  eth_chainId matches the configured chain ID (2368 / 2366)
+  CHAIN-003  token name() matches the configured EIP-712 domain name
+  CHAIN-004  token version() matches the configured EIP-712 version
+             (missing/reverting version() is a warning, not a failure)
+  CHAIN-005  token decimals() matches the configured decimals
+  CHAIN-006  on-chain DOMAIN_SEPARATOR() equals the locally computed EIP-712
+             domain separator for name/version/chainId/verifyingContract=asset
+  CHAIN-007  token symbol() matches the configured symbol (warning only)
+
+  --network <net>          testnet/eip155:2368 (default, pieUSD) or
+                           mainnet/eip155:2366 (USDC.e)
+  --rpc <url>              JSON-RPC endpoint override (defaults:
+                           ${DEFAULT_RPC_URLS['eip155:2368']} for testnet,
+                           ${DEFAULT_RPC_URLS['eip155:2366']} for mainnet)
+  --format human|json      human report (default) or machine-readable JSON
+  --timeout <ms>           per-request timeout (default 8000)
+  --config <file>          JSON config overrides (chains, ...)
+
+This command only sends eth_chainId and eth_call (latest) toward the token
+contract. It never signs, never sends credentials, never broadcasts
+transactions, and proves nothing about payment settlement.
+
+Examples:
+  x402-doctor chain-check
+  x402-doctor chain-check --network mainnet --format json
+  x402-doctor chain-check --network testnet --rpc http://127.0.0.1:8545
 `;
 
 function parseArgs(
@@ -412,6 +466,38 @@ async function runFacilitator(args: string[]): Promise<number> {
   }
 }
 
+async function runChainCheck(args: string[]): Promise<number> {
+  const parsed = parseArgs(args, ['format', 'timeout', 'network', 'rpc', 'config'], ['help']);
+  if (parsed.flags.has('help')) {
+    process.stdout.write(CHAIN_CHECK_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 0) {
+    throw new CliUsageError('chain-check takes no positional arguments');
+  }
+  const format = parseFormat(parsed.values.format);
+  const timeoutMs = parseIntOption(parsed.values.timeout, 'timeout', 8000, 1, 600_000);
+  const network = parseNetworkOption(parsed.values.network) ?? DEFAULT_CHAIN_CHECK_NETWORK;
+  try {
+    const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
+    const report = await checkChain({
+      network,
+      rpcUrl: parsed.values.rpc,
+      timeoutMs,
+      config,
+    });
+    if (format === 'json') {
+      process.stdout.write(`${formatChainJsonReport(report)}\n`);
+    } else {
+      process.stdout.write(formatChainHumanReport(report));
+    }
+    return report.summary.fail > 0 ? 1 : 0;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
 function runRules(args: string[]): number {
   const parsed = parseArgs(args, ['format'], ['help']);
   if (parsed.flags.has('help')) {
@@ -527,6 +613,8 @@ export async function main(argv: string[]): Promise<number> {
         return runCheckManifest(argv.slice(1));
       case 'facilitator':
         return await runFacilitator(argv.slice(1));
+      case 'chain-check':
+        return await runChainCheck(argv.slice(1));
       case 'rules':
         return runRules(argv.slice(1));
       default:
