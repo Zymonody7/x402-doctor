@@ -10,7 +10,7 @@ inputs:
     description: 'Seller endpoint URL to probe with an unpaid request (http/https, reachable from the runner).'
     required: true
   format:
-    description: 'Report format: human or json.'
+    description: 'Report format for the single-URL scan: human, json or sarif (SARIF 2.1.0).'
     required: false
     default: 'human'
   timeout:
@@ -39,7 +39,7 @@ outputs:
     description: 'x402-doctor exit code: 0 pass/warn, 1 rule failure, 2 operational error.'
     value: ${{ steps.scan.outputs.exit-code }}
   report:
-    description: 'Path to the saved report file (JSON when format=json, otherwise human text).'
+    description: 'Path to the saved report file (.json/.sarif for those formats, otherwise .txt human text).'
     value: ${{ steps.scan.outputs.report-file }}
 
 runs:

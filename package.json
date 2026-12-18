@@ -12,6 +12,7 @@
     "scan": "bun src/cli.ts scan",
     "mock": "bun src/cli.ts mock",
     "check-manifest": "bun src/cli.ts check-manifest",
+    "scan-manifest": "bun src/cli.ts scan-manifest",
     "chain-check": "bun src/cli.ts chain-check",
     "build": "bun build ./src/cli.ts --target bun --outfile ./dist/x402-doctor.js"
   },

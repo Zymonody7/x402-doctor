@@ -58,3 +58,36 @@ jobs:
           name: x402-doctor-report
           path: ${{ runner.temp }}/x402-doctor-report.*
           if-no-files-found: ignore
+
+# ---------------------------------------------------------------------------
+# EXAMPLE ONLY — not enabled or verified on hosted runners in this repository.
+# Batch manifest scan with SARIF 2.1.0 output and GitHub code scanning upload.
+# Requires `permissions: security-events: write` and a manifest path that is
+# relative to the repository root so artifactLocation.uri resolves in GitHub:
+#
+#   permissions:
+#     contents: read
+#     security-events: write
+#
+#   jobs:
+#     scan-manifest:
+#       runs-on: ubuntu-latest
+#       steps:
+#         - uses: actions/checkout@v4
+#         - uses: oven-sh/setup-bun@v2
+#           with:
+#             bun-version: '1.4.5'
+#         - name: Scan every manifest endpoint and write SARIF
+#           run: |
+#             set +e
+#             bun src/cli.ts scan-manifest examples/service.yaml --format sarif > x402-doctor.sarif
+#             code=$?
+#             set -e
+#             # 0/1 both produce a SARIF log; 2 is a usage/manifest error with no SARIF.
+#             test "$code" -eq 0 -o "$code" -eq 1
+#         - uses: github/codeql-action/upload-sarif@v3
+#           if: always()
+#           with:
+#             sarif_file: x402-doctor.sarif
+#             category: x402-doctor
+# ---------------------------------------------------------------------------

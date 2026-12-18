@@ -16,6 +16,43 @@ export interface ManifestIssue {
   message: string;
 }
 
+export interface ManifestExampleRequest {
+  query?: Record<string, unknown>;
+  headers?: Record<string, unknown>;
+  body?: unknown;
+}
+
+export interface ManifestEndpoint {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  summary: string;
+  price_usd: string;
+  example_request?: ManifestExampleRequest;
+  pitfalls?: string[];
+}
+
+/** Validated manifest fields consumed by `scan-manifest` (only present when `check.ok`). */
+export interface ParsedManifest {
+  file: string;
+  schema: 1;
+  name: string;
+  display_name: string;
+  description: string;
+  status: 'draft' | 'testnet' | 'live';
+  base_url: string | null;
+  network: 'eip155:2366' | 'eip155:2368';
+  pay_to: string;
+  endpoints: ManifestEndpoint[];
+  categories: string[];
+  tags?: string[];
+  source?: string;
+}
+
+export interface ManifestParseOutcome {
+  check: ManifestCheckResult;
+  manifest: ParsedManifest | null;
+}
+
 export interface ManifestCheckResult {
   ok: boolean;
   file: string;
@@ -465,4 +502,70 @@ export function checkManifestFile(file: string): ManifestCheckResult {
     );
   }
   return checkManifestText(text, file);
+}
+
+function buildParsedManifest(raw: Record<string, unknown>, file: string): ParsedManifest {
+  const rawEndpoints = raw.endpoints as Array<Record<string, unknown>>;
+  const endpoints: ManifestEndpoint[] = rawEndpoints.map((endpoint) => {
+    const example = endpoint.example_request as Record<string, unknown> | undefined;
+    const exampleRequest: ManifestExampleRequest | undefined =
+      example === undefined
+        ? undefined
+        : {
+            ...(example.query !== undefined ? { query: example.query as Record<string, unknown> } : {}),
+            ...(example.headers !== undefined
+              ? { headers: example.headers as Record<string, unknown> }
+              : {}),
+            ...(example.body !== undefined ? { body: example.body } : {}),
+          };
+    return {
+      method: endpoint.method as ManifestEndpoint['method'],
+      path: endpoint.path as string,
+      summary: endpoint.summary as string,
+      price_usd: endpoint.price_usd as string,
+      ...(exampleRequest !== undefined ? { example_request: exampleRequest } : {}),
+      ...(endpoint.pitfalls !== undefined ? { pitfalls: endpoint.pitfalls as string[] } : {}),
+    };
+  });
+
+  return {
+    file,
+    schema: 1,
+    name: raw.name as string,
+    display_name: raw.display_name as string,
+    description: raw.description as string,
+    status: raw.status as ParsedManifest['status'],
+    base_url: typeof raw.base_url === 'string' ? raw.base_url : null,
+    network: raw.network as ParsedManifest['network'],
+    pay_to: raw.pay_to as string,
+    endpoints,
+    categories: raw.categories as string[],
+    ...(raw.tags !== undefined ? { tags: raw.tags as string[] } : {}),
+    ...(raw.source !== undefined ? { source: raw.source as string } : {}),
+  };
+}
+
+/**
+ * Validate a manifest and, when it is valid, return the typed fields needed by
+ * `scan-manifest`. An invalid manifest yields `manifest: null` and the same
+ * `check` result as `checkManifestText` (no throw).
+ */
+export function parseManifestText(text: string, file = '<text>'): ManifestParseOutcome {
+  const check = checkManifestText(text, file);
+  if (!check.ok) return { check, manifest: null };
+  const raw = Bun.YAML.parse(text) as Record<string, unknown>;
+  return { check, manifest: buildParsedManifest(raw, file) };
+}
+
+export function parseManifestFile(file: string): ManifestParseOutcome {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new DoctorOperationalError(
+      'FILE_READ_FAILED',
+      `could not read manifest ${file}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return parseManifestText(text, file);
 }

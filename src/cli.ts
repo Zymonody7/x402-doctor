@@ -25,6 +25,16 @@ import { checkManifestFile, type ManifestCheckResult } from './manifest.ts';
 import { startMockServer } from './mock.ts';
 import { formatHumanReport, formatJsonReport } from './report.ts';
 import { RULE_DEFINITIONS } from './rules.ts';
+import { buildManifestScanSarif, buildScanSarif, formatSarifLog } from './sarif.ts';
+import {
+  DEFAULT_SCAN_MANIFEST_CONCURRENCY,
+  DEFAULT_SCAN_MANIFEST_TIMEOUT_MS,
+  MAX_SCAN_MANIFEST_CONCURRENCY,
+  MIN_SCAN_MANIFEST_CONCURRENCY,
+  formatManifestScanHumanReport,
+  formatManifestScanJsonReport,
+  scanManifest,
+} from './scan-manifest.ts';
 import { scanUrl } from './scanner.ts';
 import { TOOL_NAME, VERSION } from './version.ts';
 
@@ -42,13 +52,14 @@ USAGE
   x402-doctor scan <url> [options]
   x402-doctor mock [options]
   x402-doctor check-manifest <service.yaml> [--format human|json]
+  x402-doctor scan-manifest <service.yaml> [options]
   x402-doctor facilitator [--url <url>] [options]
   x402-doctor chain-check [--network <net>] [--rpc <url>] [options]
   x402-doctor rules [--format human|json]
   x402-doctor --help | --version
 
 SCAN OPTIONS
-  --format human|json      human report (default) or machine-readable JSON
+  --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
   --timeout <ms>           per-request timeout (default 8000)
   --payment <base64>       replay this PAYMENT-SIGNATURE (or v1 X-Payment) header value
   --generate-payment       build + sign a test-only offline payment for accepts[0], then replay it
@@ -57,6 +68,15 @@ SCAN OPTIONS
   --method <GET|POST|PUT|PATCH|DELETE>
                            HTTP method for probe requests (default GET; no request body is sent)
   --config <file>          JSON config overrides (chains, v1Aliases, supportedSchemes)
+
+SCAN-MANIFEST OPTIONS (LIVE READ-ONLY UNPAID BATCH — requests every endpoint in the manifest)
+  --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
+  --timeout <ms>           per-endpoint timeout (default ${DEFAULT_SCAN_MANIFEST_TIMEOUT_MS})
+  --concurrency <n>        parallel endpoint requests, ${MIN_SCAN_MANIFEST_CONCURRENCY}-${MAX_SCAN_MANIFEST_CONCURRENCY} (default ${DEFAULT_SCAN_MANIFEST_CONCURRENCY})
+  --config <file>          JSON config overrides (chains, v1Aliases, supportedSchemes)
+  --fail-on-warn           exit 1 when warnings exist (default: only failures/errors exit 1)
+  --include-reports        embed each endpoint's full ScanReport (larger JSON)
+  --base-url <url>         override manifest.base_url (http/https, e.g. a local mock seller)
 
 MOCK OPTIONS (LOCAL MOCK ONLY — no on-chain settlement)
   --port <0-65535>         listen port (default 4020; 0 picks a free port)
@@ -84,11 +104,16 @@ CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId + eth_call only)
 
 EXIT CODES
   0  no failed rules (warnings allowed unless --fail-on-warn)
-  1  at least one failed rule, or an invalid manifest
-  2  usage, network, file or offline payment-generation error
+  1  at least one failed rule, an invalid manifest (check-manifest), or a
+     scan-manifest endpoint error
+  2  usage, network, file, invalid manifest (scan-manifest) or offline
+     payment-generation error
 
 SCOPE
   scan/mock/check-manifest/rules are offline and never broadcast a transaction.
+  scan-manifest performs live read-only UNPAID requests to manifest endpoints
+  (never sends payment credentials, calls /verify or /settle, signs or
+  broadcasts); it proves nothing about on-chain settlement.
   Explicit facilitator (single GET /supported) and chain-check (read-only
   JSON-RPC eth_chainId/eth_call) contact external hosts; neither signs,
   broadcasts, nor mutates chain state, and neither proves on-chain settlement.
@@ -103,7 +128,7 @@ runs the stable rule set X402-001..X402-017, and optionally replays a paid
 request for X402-016 (no credential echo) and X402-017 (HTTP 200 +
 structurally valid PAYMENT-RESPONSE).
 
-  --format human|json
+  --format human|json|sarif
   --timeout <ms>
   --payment <base64>
   --generate-payment
@@ -115,6 +140,35 @@ Examples:
   x402-doctor scan http://127.0.0.1:4020/v1/weather
   x402-doctor scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
   x402-doctor scan https://seller.example/v1/data --payment "$PAYMENT_SIGNATURE"
+  x402-doctor scan http://127.0.0.1:4020/v1/broken --format sarif
+`;
+
+const SCAN_MANIFEST_HELP = `x402-doctor scan-manifest <service.yaml> [options]
+
+Validates a Kite service.yaml manifest (same rules as check-manifest), builds
+one URL per endpoint from base_url + path (+ primitive example_request.query),
+and sends ONE unpaid HTTP request per scannable endpoint with the manifest
+method. No payment credential is generated or sent; example_request.headers
+and example_request.body are not sent. Endpoints whose path still contains an
+unresolved placeholder ({name} / :name) are skipped with a structured reason.
+Per-endpoint request failures are recorded as endpoint errors and make the
+batch verdict FAIL (exit 1) without aborting other endpoints.
+
+  --format human|json|sarif
+  --timeout <ms>           per-endpoint timeout (default ${DEFAULT_SCAN_MANIFEST_TIMEOUT_MS})
+  --concurrency <n>        parallel endpoint requests, ${MIN_SCAN_MANIFEST_CONCURRENCY}-${MAX_SCAN_MANIFEST_CONCURRENCY} (default ${DEFAULT_SCAN_MANIFEST_CONCURRENCY})
+  --config <file>
+  --fail-on-warn
+  --include-reports        embed each endpoint's full ScanReport in JSON output
+  --base-url <url>         override manifest.base_url (http/https; e.g. local mock)
+
+Exit codes: 0 no failures/errors (warnings allowed unless --fail-on-warn),
+1 rule failure or endpoint error, 2 usage / missing file / invalid manifest.
+
+Examples:
+  x402-doctor scan-manifest examples/service.yaml
+  x402-doctor scan-manifest service.yaml --format json --concurrency 2
+  x402-doctor scan-manifest service.yaml --format sarif --include-reports
 `;
 
 const MOCK_HELP = `x402-doctor mock [options]   (LOCAL MOCK ONLY)
@@ -261,6 +315,12 @@ function parseFormat(value: string | undefined): 'human' | 'json' {
   throw new CliUsageError('--format must be "human" or "json"');
 }
 
+function parseFormatWithSarif(value: string | undefined): 'human' | 'json' | 'sarif' {
+  if (value === undefined) return 'human';
+  if (value === 'human' || value === 'json' || value === 'sarif') return value;
+  throw new CliUsageError('--format must be "human", "json" or "sarif"');
+}
+
 function parseIntOption(
   value: string | undefined,
   name: string,
@@ -329,8 +389,8 @@ function loadConfigFile(file: string): DoctorConfig {
   }
 }
 
-function emitOperationalError(error: DoctorOperationalError, format: 'human' | 'json'): number {
-  if (format === 'json') {
+function emitOperationalError(error: DoctorOperationalError, format: 'human' | 'json' | 'sarif'): number {
+  if (format === 'json' || format === 'sarif') {
     process.stdout.write(`${JSON.stringify({ error: { code: error.code, message: error.message } }, null, 2)}\n`);
   } else {
     process.stderr.write(`error [${error.code}]: ${error.message}\n`);
@@ -351,7 +411,7 @@ async function runScan(args: string[]): Promise<number> {
   if (parsed.positionals.length !== 1) {
     throw new CliUsageError('scan requires exactly one <url>');
   }
-  const format = parseFormat(parsed.values.format);
+  const format = parseFormatWithSarif(parsed.values.format);
   const timeoutMs = parseIntOption(parsed.values.timeout, 'timeout', 8000, 1, 600_000);
   const method = parseMethodOption(parsed.values.method);
 
@@ -365,12 +425,68 @@ async function runScan(args: string[]): Promise<number> {
       generatePayment: parsed.flags.has('generate-payment'),
       config,
     });
-    if (format === 'json') {
+    if (format === 'sarif') {
+      process.stdout.write(`${formatSarifLog(buildScanSarif(report))}\n`);
+    } else if (format === 'json') {
       process.stdout.write(`${formatJsonReport(report)}\n`);
     } else {
       process.stdout.write(formatHumanReport(report));
     }
     if (report.summary.fail > 0) return 1;
+    if (parsed.flags.has('fail-on-warn') && report.summary.warn > 0) return 1;
+    return 0;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
+async function runScanManifest(args: string[]): Promise<number> {
+  const parsed = parseArgs(
+    args,
+    ['format', 'timeout', 'concurrency', 'config', 'base-url'],
+    ['fail-on-warn', 'include-reports', 'help'],
+  );
+  if (parsed.flags.has('help')) {
+    process.stdout.write(SCAN_MANIFEST_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 1) {
+    throw new CliUsageError('scan-manifest requires exactly one <service.yaml> path');
+  }
+  const format = parseFormatWithSarif(parsed.values.format);
+  const timeoutMs = parseIntOption(
+    parsed.values.timeout,
+    'timeout',
+    DEFAULT_SCAN_MANIFEST_TIMEOUT_MS,
+    1,
+    600_000,
+  );
+  const concurrency = parseIntOption(
+    parsed.values.concurrency,
+    'concurrency',
+    DEFAULT_SCAN_MANIFEST_CONCURRENCY,
+    MIN_SCAN_MANIFEST_CONCURRENCY,
+    MAX_SCAN_MANIFEST_CONCURRENCY,
+  );
+  try {
+    const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
+    const report = await scanManifest({
+      file: parsed.positionals[0],
+      timeoutMs,
+      concurrency,
+      config,
+      includeReports: parsed.flags.has('include-reports'),
+      baseUrlOverride: parsed.values['base-url'],
+    });
+    if (format === 'sarif') {
+      process.stdout.write(`${formatSarifLog(buildManifestScanSarif(report))}\n`);
+    } else if (format === 'json') {
+      process.stdout.write(`${formatManifestScanJsonReport(report)}\n`);
+    } else {
+      process.stdout.write(formatManifestScanHumanReport(report));
+    }
+    if (report.summary.fail > 0 || report.summary.error > 0) return 1;
     if (parsed.flags.has('fail-on-warn') && report.summary.warn > 0) return 1;
     return 0;
   } catch (error) {
@@ -611,6 +727,8 @@ export async function main(argv: string[]): Promise<number> {
         return await runMock(argv.slice(1));
       case 'check-manifest':
         return runCheckManifest(argv.slice(1));
+      case 'scan-manifest':
+        return await runScanManifest(argv.slice(1));
       case 'facilitator':
         return await runFacilitator(argv.slice(1));
       case 'chain-check':

@@ -30,6 +30,8 @@ fi
 
 if [ "$INPUT_FORMAT" = "json" ]; then
   extension="json"
+elif [ "$INPUT_FORMAT" = "sarif" ]; then
+  extension="sarif"
 else
   extension="txt"
 fi
