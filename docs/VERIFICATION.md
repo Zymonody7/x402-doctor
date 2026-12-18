@@ -1,12 +1,12 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-18（新增 `chain-check` 对真实 Kite testnet/mainnet RPC 的只读链上核验记录，见 §2.3）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-19（新增 `scan-manifest` 批量扫描与 `--format sarif`（SARIF 2.1.0）的离线测试与本地 mock 演示记录，见 §2.4；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
 
 ## 1. 开发与核对方式
 
-- 开发于 2026-12-16/17/18 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2 与 §2.3 记录的只读 HTTP/RPC 核验。
-- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` 注入离线 fetch。
-- 对外网络访问只有两个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）与 `chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId` + `eth_call(..., "latest")`，不签名、不广播、不携带凭证；2026-12-18 记录于 §2.3）。
+- 开发于 2026-12-16/17/18/19 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2 与 §2.3 记录的只读 HTTP/RPC 核验。
+- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` / `scanManifest` 注入离线 fetch（`scan-manifest` 的 CLI 测试使用本地 `127.0.0.1` fixture + `--base-url`）。
+- 对外网络访问只有三个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）、`chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId` + `eth_call(..., "latest")`，不签名、不广播、不携带凭证；2026-12-18 记录于 §2.3）与 `scan-manifest`（对 manifest 中各可解析端点各发一次未支付 HTTP 请求，不携带任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不签名/广播；2026-12-19 仅做了本地 mock 运行，见 §2.4）。
 - 事实核对来源分三类：
   1. **Kite 官方文档**（本地保存的文档快照，`docs.gokite.ai`）；
   2. **Kite 官方/官方组织仓库** `gokite-ai/kite-x402-services`（通过只读 GitHub API 读取 README 与 `schema/service.schema.json`，核对时 `main` commit `893a27509648b660bbba626b0da59619a94f04ab`）；
@@ -115,6 +115,16 @@ bun src/cli.ts chain-check --network mainnet
 - 仍未验证：未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上实际可执行（需要签名/交易，本次明确不做），未做真实支付/结算，未使用 `kpass`，未在托管 runner 上运行手动 `scan` workflow（push 触发的 `tests` job 已于 2026-12-18 在 GitHub 托管 runner 成功运行，run 50215111319），密码学实现未做外部审计。
 - 结果是 2026-12-18 对公共 RPC 的一次时间点观测（`latest`）；未独立验证 RPC 运营方或节点软件的可信度，也不保证未来状态不变。
 
+### 2.4 本地 mock 验证记录：`scan-manifest` + SARIF 2.1.0（2026-12-19，不联网）
+
+- 启动 `bun src/cli.ts mock --port 4031`（本地 `127.0.0.1` mock 卖方），编写临时虚构 manifest `/tmp/x402-demo-service.yaml`（`status: testnet`、`network: eip155:2368`、`base_url: https://mock.example.com`，端点 `GET /v1/weather`（query `city=demo`）、`GET /v1/broken`、`GET /v1/cities/{city}`），通过 `--base-url http://127.0.0.1:4031` 覆盖目标主机后运行：
+  - 人类可读：`2 scanned / 1 skipped / 0 error · 22 pass / 1 warn / 7 fail`，结论 `FAIL`，退出码 `1`（完整输出见 README §6.12）。
+  - JSON：`scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；`/v1/weather` 15 pass，`/v1/broken` 7 pass / 1 warn / 7 fail（mock 的故意不合规 challenge），`/v1/cities/{city}` 被 `UNRESOLVED_PATH_PLACEHOLDER` 跳过且未发请求（README §6.12 片段）。
+  - SARIF：`--format sarif` 产生 8 条 results（7 error + 1 warning），`driver.rules` 为 `X402-004`..`X402-011`，`automationDetails.id = "x402-doctor/scan-manifest"`，`artifactLocation.uri = "file:///tmp/x402-demo-service.yaml"`，`region.startLine = 1`（README §6.13 片段）。
+- 约束：以上全部是**本地 mock 数据与本地 HTTP 观测**，不是真实部署服务、真实 facilitator 或链上事实；没有签名、没有支付头、没有 `/verify` `/settle`、没有广播交易。
+- 自动化测试（`tests/scan-manifest.test.ts`，46 tests）在 `127.0.0.1` 临时 fixture 服务器或注入 `fetchImpl` 上覆盖相同路径，并在测试中直接断言请求不含 `payment-signature`/`x-payment`/`authorization`/`cookie` 等头、不带 body、`example_request.headers` 未发送。
+- **未做**：未对真实的已部署 HTTPS manifest 服务运行 `scan-manifest`；未在 GitHub 托管 runner 上执行 `upload-sarif`（code scanning 仅提供文档/注释示例）。
+
 ## 3. 协议约定与依据等级
 
 | 约定 | 本仓库做法 | 依据等级 |
@@ -136,7 +146,7 @@ bun src/cli.ts chain-check --network mainnet
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，248 pass / 0 fail，12 个测试文件）
+### 4.1 本地测试已验证（`bun test`，294 pass / 0 fail，13 个测试文件）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
@@ -150,12 +160,14 @@ bun src/cli.ts chain-check --network mainnet
 - `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
 - `facilitator` 只读检查：`FAC-001`..`FAC-007` 的 pass/warn/fail 全部分支、URL 归一化、超时、body 截断、非 200、非 JSON、网络错误（`FETCH_FAILED`）、本地 HTTP 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/facilitator-check.test.ts`，22 tests）。
 - `chain-check` 只读链上核验：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256、空/畸形/越界数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支（chainId 不匹配、name/version/decimals/domain separator 不匹配、version revert/空返回仅 warn、symbol 仅 warn）、JSON-RPC 2.0 信封错误、HTTP 非 200、非法 JSON、截断、超时与网络错误（`FETCH_FAILED`）、请求形状断言（POST JSON-RPC、仅 `eth_chainId`+`eth_call`、无凭证头、`redirect: "manual"`）、报告格式化与本地 mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/chain-check.test.ts`，46 tests）。
+- `scan-manifest` 与 SARIF 2.1.0：URL 拼接/规范化、原始类型 query 编码、`{name}` / `:name` 占位符替换与消费、未解析/畸形/非原始值占位符跳过、`manifest.ts` 类型化解析（`check-manifest` 行为不变）、混合场景汇总与稳定顺序、并发上限（1 与 2）与 `mapWithConcurrency`、单端点超时隔离、请求方法/query/无支付头/无 body/`example_request.headers` 不发送、`--include-reports`、注入 fetch、`--base-url`、`--config` 透传、`--fail-on-warn`，以及非法 manifest/缺文件/draft 无 base_url/坏参数/坏 base-url 的退出码 2 和 JSON 错误；SARIF 断言覆盖 `$schema`、`version`、driver 元数据、rules 与 `RULE_DEFINITIONS` 一致、`fail→error`/`warn→warning`/不输出 pass、`artifactLocation.uri` 规范化（相对路径/`file://`/URL）、`ruleIndex`、`properties`、`partialFingerprints` 稳定性、`X402-NET` 合成规则、空结果与 `scan --format sarif`（`tests/scan-manifest.test.ts`，46 tests）。
 
 ### 4.2 离线模拟（明确不是链上事实）
 
 - mock `/settle` 返回的 `transaction` 是 `keccak256` 合成 hash，不是链上交易；没有签名广播。
 - mock 交易所有 `mock: true`、`simulated: true`；报告 `scope.onChainSettlementVerified = false`，`mockSettlementObserved` 仅在响应带 mock/simulated 标记时为 true。`chain-check` 报告固定 `scope = { liveReadOnly: true, mutationsPerformed: false, onChainSettlementVerified: false, transactionsBroadcast: false }`。
 - `tests/chain-check.test.ts` 中的 RPC 响应由测试用本地 ABI 编码器与 `domainSeparatorHex` 构造的 mock JSON-RPC 服务器/注入 fetch 提供，明确是模拟数据，不是链上事实。
+- `tests/scan-manifest.test.ts` 中的卖方响应由测试内的本地 `127.0.0.1` `Bun.serve` fixture 或注入 fetch 构造；README §6.12/§6.13 的演示输出来自本地 `bun src/cli.ts mock`，明确是本地 mock，不是真实服务。SARIF 中的 `X402-NET` 是端点操作错误的合成规则，不是协议规则。
 - mock payee 地址与 payer 地址都由公开测试字符串派生，任何人可推导私钥；**从未也不应接收真实资金**。
 - 没有使用 `kpass`、Kite Passport session、真实 pieUSD faucet 或任何真实支付凭证。
 
@@ -164,6 +176,7 @@ bun src/cli.ts chain-check --network mainnet
 - 2026-12-18 已通过 `chain-check` 对 `https://rpc-testnet.gokite.ai` 与 `https://rpc.gokite.ai` 做只读 RPC 核验（`eth_chainId`、`name()`、`version()`、`decimals()`、`symbol()`、`DOMAIN_SEPARATOR()`，见 §2.3）；**未**做任何写操作。测试网 `version()` 实测返回 `-32000 execution reverted`，仅 `DOMAIN_SEPARATOR()` 一致性间接确认其 EIP-712 `version = "1"`；未验证 token 合约源码、代理实现或升级状态，未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上可执行。
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
+- 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已于 2026-12-18 在托管 runner 上成功运行（run 50215111319：`bun test` 248 pass + `check-manifest` 通过），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
 - 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
@@ -189,7 +202,12 @@ bun src/cli.ts mock --port 4020
 bun src/cli.ts scan http://127.0.0.1:4020/v1/weather
 bun src/cli.ts scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
 bun src/cli.ts scan http://127.0.0.1:4020/v1/leaky --generate-payment
+bun src/cli.ts scan http://127.0.0.1:4020/v1/broken --format sarif
 bun src/cli.ts check-manifest examples/service.yaml
+# manifest 批量扫描（示例 manifest 的路径为 /v1/forecast；用 --base-url 指向本地 fixture 或 mock）
+bun src/cli.ts scan-manifest service.yaml --format json --concurrency 2
+bun src/cli.ts scan-manifest service.yaml --format sarif
+bun src/cli.ts scan-manifest service.yaml --base-url http://127.0.0.1:4020
 ```
 
 若未来更新了 Kite 网络/资产/EIP-712 值，请先更新本文件与 `docs` 中的依据，再修改 `src/config.ts` 默认值与相关测试；不要把未核实的常量写成“官方确认”。

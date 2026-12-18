@@ -4,7 +4,7 @@
 
 ## 1. 设计目标
 
-1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`rules` 不访问外部网络；两个显式只读联网命令 `facilitator` 与 `chain-check` 仅在用户运行时访问外部 HTTP/RPC，且均为只读。
+1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`rules` 不访问外部网络；三个显式联网命令 `facilitator`、`chain-check` 与 `scan-manifest` 仅在用户运行时访问外部 HTTP/RPC，且均为只读（`scan-manifest` 仅发送未支付请求）。
 2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-017`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。
 3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
 4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
@@ -23,9 +23,11 @@
 | `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
 | `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、JSON-RPC 2.0 调用（仅 `eth_chainId` 与 `eth_call`）、`checkChain`（`CHAIN-001`..`CHAIN-007`，可注入 fetch）与人类/JSON 报告格式化；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放 → 回显检测 → 规则评估 → 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
+| `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
+| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-017` + 合成 `X402-NET`）、level 映射（fail→error / warn→warning）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
-| `src/manifest.ts` | `service.yaml` 核心 schema 校验；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`facilitator`/`chain-check`/`rules`）、退出码与 JSON 错误输出。 |
+| `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` 复用；使用 `Bun.YAML.parse`。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）与退出码/JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -97,6 +99,54 @@ checkChain(options)
 - 传输层失败（fetch 拒绝、超时、读取 body 失败）抛 `DoctorOperationalError(FETCH_FAILED)` → CLI 退出码 2；RPC 可达但 HTTP 非 200 / 非法 JSON / JSON-RPC error / 截断 / 规则不一致进入报告，有 fail 时退出码 1；仅 warn 时退出码 0。
 - 只使用 `eth_chainId` 与 `eth_call`，从不调用 `eth_sendRawTransaction`、`personal_*`、`eth_sign` 等写/签名方法，不发送任何凭证或 API key 请求头。
 
+### 3.5 `scanManifest` 数据流（manifest 批量未支付扫描）
+
+```
+scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, baseUrlOverride })
+  ├─ validate options（INVALID_OPTIONS）；normalize baseUrlOverride（INVALID_BASE_URL）
+  ├─ parseManifestFile(file)
+  │     ├─ FILE_READ_FAILED（exit 2）
+  │     ├─ MANIFEST_INVALID（schema errors → exit 2，不发任何请求）
+  │     └─ manifest（base_url 缺失且无 override → MANIFEST_NO_BASE_URL，exit 2）
+  ├─ planEndpointTargets(manifest, baseUrlOverride)
+  │     └─ buildEndpointUrl(baseUrl, path, example_request?.query)
+  │           ├─ `{name}` 任意位置与 `/:name` 整段占位符 ← query[name] 原始值（string/有限 number/boolean，非空）
+  │           ├─ 取用后从 query 移除；剩余原始类型 query 追加为查询参数
+  │           ├─ 任一占位符未解析 → skipped + UNRESOLVED_PATH_PLACEHOLDER（不发请求）
+  │           └─ new URL() 规范化；非 http/https → INVALID_ENDPOINT_URL
+  ├─ mapWithConcurrency(plans, concurrency 1..16)
+  │     ├─ scanned: scanUrl({ url, method, timeoutMs, config, fetchImpl })
+  │     │     （不带 paymentHeader/generatePayment；不发送 example_request.headers/body）
+  │     ├─ error: catch DoctorOperationalError/其他 → status=error + { code, message }
+  │     └─ 结果按 manifest 下标预分配，输出顺序稳定
+  ├─ 聚合 summary（endpointsTotal/scanned/skipped/error/pass/warn/fail/verdict）
+  └─ ManifestScanReport（无时间戳；notEvaluated 固定 X402-016/017）
+```
+
+- CLI 退出码：`fail > 0 || error > 0` → 1；否则 `--fail-on-warn && warn > 0` → 1；否则 0。CLI 级错误（文件/校验/选项/配置/base-url）→ 2。
+- `--include-reports` 才嵌入每个端点的完整 `ScanReport`；默认只嵌 `findings[]` 与 `scanSummary`。
+- `--base-url` 是显式覆盖（本地 mock / 预发），报告 `target.base_url_source = "override"`。
+
+### 3.6 SARIF 2.1.0 映射
+
+```
+buildManifestScanSarif(report) / buildScanSarif(report)
+  ├─ 顶层 {$schema: json.schemastore.org/sarif-2.1.0.json, version: "2.1.0", runs: [run]}
+  ├─ driver { name, version, informationUri, rules[] }
+  │     └─ 仅包含结果中出现的 X402 规则（按 RULE_DEFINITIONS 顺序）+ 可选合成 X402-NET
+  ├─ results[]
+  │     ├─ finding.status === "fail" → level "error"；"warn" → "warning"；pass 不输出
+  │     ├─ scan-manifest 位置：artifactLocation.uri = toSarifUri(manifest.file)，startLine 1
+  │     ├─ scan 位置：artifactLocation.uri = target URL
+  │     ├─ properties：端点 index/method/path/url、httpStatus、title、status、evidence
+  │     └─ partialFingerprints["x402Doctor/v1"] = keccak256(stableStringify(...)).slice(0,34)
+  ├─ endpoint.status === "error" → X402-NET result（level error，properties.error）
+  └─ 有结果时 artifacts 列出对应 artifact URI
+```
+
+- `X402-NET` 不属于 17 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。
+- 输出不含 pass；相同报告重复生成结果逐字节一致（fingerprint 稳定）。
+
 ## 4. 支付构造与验签
 
 ### 4.1 离线测试支付生成
@@ -165,10 +215,12 @@ POST/GET /v1/weather or /v1/leaky
 4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
 5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
 6. **仅 http/https**：其他协议直接拒绝。
-7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`rules` 不对任何外部域名发请求。显式联网只允许两个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向配置的 RPC（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`）发送 JSON-RPC `eth_chainId` 与 `eth_call(latest)`，不签名、不广播交易、不发送凭证。
+7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`rules` 不对任何外部域名发请求。显式联网只允许三个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向配置的 RPC（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`）发送 JSON-RPC `eth_chainId` 与 `eth_call(latest)`，不签名、不广播交易、不发送凭证；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）。
 8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
 9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
-10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`，使用带密钥的第三方 RPC 时请将报告视为敏感信息。
+10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`，使用带密钥的第三方 RPC 时请将报告视为敏感信息。`scan-manifest` 报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；每一跳都复用 `scanUrl` 的独立超时（默认 8000 ms，可配）与 128 KiB body 上限，端点错误结构化记录为 `FETCH_FAILED` 等而不抛出，`--concurrency` 限制在 1–16。
+11. **路径占位符不发畸形请求**：含未解析 `{name}` / `:name` 的端点直接 `skipped` 并记录结构化 `skipReason`，不会触发任何网络请求；替换值来自 `example_request.query` 且经 `encodeURIComponent` 编码。
+12. **SARIF 只报告非 pass 项**：`--format sarif` 不输出 pass；端点请求错误映射为合成 `X402-NET`（error）；manifest 路径规范化为 SARIF URI（绝对路径 → `file://`）。
 
 ## 7. 扩展规则
 
@@ -183,3 +235,5 @@ POST/GET /v1/weather or /v1/leaky
 规则 ID 只增不改；更改语义时请新增 ID 或提升主版本。
 
 `CHAIN-001`..`CHAIN-007` 在 `src/chain-check.ts` 中独立维护（不复用 `src/rules.ts` 的 `RuleContext`）；新增链上检查时沿用稳定 `CHAIN-` ID、`pass/warn/fail` + `evidence` 结构与只读 JSON-RPC 白名单，并在 `tests/chain-check.test.ts` 与 README §7.1 同步补充。
+
+`src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增 X402 规则无需修改 SARIF 生成器；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 复用 `parseManifestFile`，修改 manifest schema 校验时请同时确认类型化字段仍与官方 schema 一致。

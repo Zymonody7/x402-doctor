@@ -1,8 +1,8 @@
 # x402-doctor
 
-**x402 卖方一致性测试套件 + 本地 mock facilitator + 可选 GitHub Action**（面向 Kite 生态，v0.1.0）
+**x402 卖方一致性测试套件 + 本地 mock facilitator + manifest 批量扫描 / SARIF 2.1.0 + 可选 GitHub Action**（面向 Kite 生态，v0.1.0）
 
-> **English summary:** `x402-doctor` is an original, dependency-free TypeScript/Bun toolkit for sellers implementing x402 payments on Kite. It parses x402 v1 (JSON body) and v2 (`PAYMENT-REQUIRED`) challenges, runs 17 stable consistency rules (`X402-001`..`X402-017`) with pass/warn/fail evidence, generates real offline EIP-712 / EIP-3009 test signatures, and ships a localhost mock facilitator + seller fixture for offline end-to-end tests and demos. A composite GitHub Action turns failed rules into a failing CI check. Everything cryptographic (Keccak-256, secp256k1 ECDSA, EIP-712) is implemented locally; automated tests (248 offline tests) and demos never touch external networks or broadcast transactions. v0.1.0 also ships two explicit read-only live commands: `facilitator` (one GET `/supported`, 7 stable checks `FAC-001`..`FAC-007`) verifying that a live facilitator advertises x402 v2 `exact` for both Kite networks, and `chain-check` (read-only JSON-RPC `eth_chainId` + `eth_call`, 7 stable checks `CHAIN-001`..`CHAIN-007`) verifying the live Kite chain ID and the settlement token's `name()`, `version()`, `decimals()`, `symbol()` and `DOMAIN_SEPARATOR()` against the built-in config. Both were run against the real public endpoints on 2026-12-17/2026-12-18: mainnet USDC.e passes all 7 CHAIN checks; testnet pieUSD passes 6 with 1 warning because its `version()` call reverts (`execution reverted`) while its on-chain `DOMAIN_SEPARATOR()` exactly matches the locally computed EIP-712 separator with `version: "1"` (see `docs/VERIFICATION.md`).
+> **English summary:** `x402-doctor` is an original, dependency-free TypeScript/Bun toolkit for sellers implementing x402 payments on Kite. It parses x402 v1 (JSON body) and v2 (`PAYMENT-REQUIRED`) challenges, runs 17 stable consistency rules (`X402-001`..`X402-017`) with pass/warn/fail evidence, generates real offline EIP-712 / EIP-3009 test signatures, and ships a localhost mock facilitator + seller fixture for offline end-to-end tests and demos. A composite GitHub Action turns failed rules into a failing CI check. Everything cryptographic (Keccak-256, secp256k1 ECDSA, EIP-712) is implemented locally; automated tests (294 offline tests) and demos never touch external networks or broadcast transactions. v0.1.0 also ships three explicit read-only live commands: `facilitator` (one GET `/supported`, 7 stable checks `FAC-001`..`FAC-007`) verifying that a live facilitator advertises x402 v2 `exact` for both Kite networks, `chain-check` (read-only JSON-RPC `eth_chainId` + `eth_call`, 7 stable checks `CHAIN-001`..`CHAIN-007`) verifying the live Kite chain ID and the settlement token's `name()`, `version()`, `decimals()`, `symbol()` and `DOMAIN_SEPARATOR()` against the built-in config, and `scan-manifest` (batch unpaid scanning of every endpoint in a validated `service.yaml`, with human/JSON/SARIF 2.1.0 output, bounded concurrency and structured skips for unresolved path placeholders). Both `facilitator` and `chain-check` were run against the real public endpoints on 2026-12-17/2026-12-18: mainnet USDC.e passes all 7 CHAIN checks; testnet pieUSD passes 6 with 1 warning because its `version()` call reverts (`execution reverted`) while its on-chain `DOMAIN_SEPARATOR()` exactly matches the locally computed EIP-712 separator with `version: "1"` (see `docs/VERIFICATION.md`). `scan-manifest` is documented with real local-mock runs only; it sends one unpaid HTTP request per manifest endpoint and never sends payment credentials.
 
 ---
 
@@ -33,9 +33,11 @@
 - **可注入 Signer + 离线支付生成**：`--generate-payment` 为合规 challenge 生成真实可验签的 `PAYMENT-SIGNATURE` 并回放；不广播、不触碰链上状态。
 - **本地 mock facilitator + 卖方夹具**：单进程 localhost HTTP 服务，实现 `/supported`、`/verify`、`/settle`（同时挂在 `/v2/*` 下），真实做 EIP-712 验签、时间窗与 nonce 重放检查；内置 clean / leaky / broken 三种卖方演示路径、mock 上游与可断言的请求日志。
 - **只读 facilitator 检查（`facilitator` 命令）**：对 facilitator 做一次 `GET /supported`（默认 `https://facilitator.pieverse.io/v2`），执行 7 条稳定检查 `FAC-001`..`FAC-007`：端点可达、响应为 JSON 对象、`kinds[]` 结构合法、Kite 主网 `eip155:2366` 与测试网 `eip155:2368` 是否声明 `x402Version: 2` + 配置支持的 scheme（默认 `exact`）、是否存在版本/scheme 不受支持的 Kite 条款、`signers` 元数据是否覆盖 EVM（仅 warn）。只读，不调用 `/verify` 或 `/settle`、不签名不广播。
-- **只读链上核验（`chain-check` 命令）**：对 Kite RPC 发送只读 JSON-RPC（1 次 `eth_chainId` + 5 次 `eth_call`：`name()` / `version()` / `decimals()` / `DOMAIN_SEPARATOR()` / `symbol()`），零依赖实现 ABI 解码（动态 string 与 bytes32 string、bytes32、uint256），并用本地 EIP-712 实现计算期望 `DOMAIN_SEPARATOR` 与链上值逐字节比对；执行 7 条稳定检查 `CHAIN-001`..`CHAIN-007`。默认 testnet，可用 `--network` / `--rpc` 覆盖；不签名、不发交易、不需要私钥或凭证、不证明结算。`facilitator` 与 `chain-check` 是仅有的两个显式联网命令，且均只在显式运行时联网。
-- **CLI**：`scan`、`mock`、`check-manifest`、`facilitator`、`chain-check`、`rules`，支持人类可读报告与 `--format json`，退出码区分规则失败与运行失败。
-- **Manifest 校验**：`check-manifest` 按官方 `gokite-ai/kite-x402-services` 的 `schema/service.schema.json` 核心约束校验 `service.yaml`（零依赖，使用 Bun 内置 YAML 解析）。
+- **只读链上核验（`chain-check` 命令）**：对 Kite RPC 发送只读 JSON-RPC（1 次 `eth_chainId` + 5 次 `eth_call`：`name()` / `version()` / `decimals()` / `DOMAIN_SEPARATOR()` / `symbol()`），零依赖实现 ABI 解码（动态 string 与 bytes32 string、bytes32、uint256），并用本地 EIP-712 实现计算期望 `DOMAIN_SEPARATOR` 与链上值逐字节比对；执行 7 条稳定检查 `CHAIN-001`..`CHAIN-007`。默认 testnet，可用 `--network` / `--rpc` 覆盖；不签名、不发交易、不需要私钥或凭证、不证明结算。`facilitator`、`chain-check` 与 `scan-manifest` 是仅有的三个显式联网命令，均只在显式运行时联网。
+- **manifest 批量端点扫描（`scan-manifest` 命令）**：先按官方 schema 校验 `service.yaml`（失败退出码 2），从 `base_url` + 每个 `endpoint.path` 构造 URL，对每个可扫描端点用其 `method` 发起**一次未支付 HTTP 请求**并复用 `scanUrl` 的 17 条规则。支持 `{name}` / `:name` 路径占位符（只从 `example_request.query` 的原始值替换，无法解析则结构化跳过、不发请求）、原始类型 query 参数、`--concurrency 1..16`（默认 4，结果顺序稳定）、`--timeout`、`--config`、`--fail-on-warn`、`--include-reports`、`--format human|json|sarif` 以及用于本地 mock/预发的 `--base-url` 覆盖。单个端点网络失败/超时记录为该端点的结构化 `error`（计入 verdict fail、退出码 1），不中断整批；不发送任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`。
+- **SARIF 2.1.0 输出（`--format sarif`）**：`scan-manifest` 与单个 `scan` 均可输出合规 SARIF 2.1.0（`$schema`、`version`、`runs[].tool.driver.rules` 仅含实际出现的规则、`results` 将 fail → `error` / warn → `warning`、pass 不输出、`artifactLocation.uri` 规范化为 manifest 路径/URL、`region.startLine: 1`、稳定 `partialFingerprints`、`properties` 携带端点与 evidence）；端点请求错误使用合成规则 ID `X402-NET`（不属于 17 条协议规则）。可用于 GitHub code scanning（见 §6.13 示例与未验证声明）。
+- **CLI**：`scan`、`mock`、`check-manifest`、`scan-manifest`、`facilitator`、`chain-check`、`rules`，支持人类可读报告与 `--format json`（`scan` / `scan-manifest` 还支持 `sarif`），退出码区分规则失败与运行失败。
+- **Manifest 校验**：`check-manifest` 按官方 `gokite-ai/kite-x402-services` 的 `schema/service.schema.json` 核心约束校验 `service.yaml`（零依赖，使用 Bun 内置 YAML 解析）；`parseManifestText/File` 同时导出校验后的类型化 manifest 供 `scan-manifest` 复用。
 - **GitHub Action / CI**：提供复合 Action（`action.yml` + `scripts/action-scan.sh`）与示例 workflow；规则失败时阻断 CI，并保存报告工件。
 - **完全离线可复现**：零运行时/开发依赖；`bun test` 无需 `bun install` 即可运行。
 
@@ -70,8 +72,8 @@
 - **v1 的 Kite 短网络别名不是官方确认事实。** 内置的 `kite` / `kite-mainnet` → `eip155:2366`、`kite-testnet` → `eip155:2368` 是本项目为 v1 兼容提供的**可配置默认值**；如果 Kite Passport 或你的客户端使用别的短名，请通过 `--config` 覆盖 `v1Aliases`。v2 网络只接受精确的 `eip155:2366` / `eip155:2368`。
 - `warnAboveWholeTokens = 10,000`、超时 1–300 秒、`exact` scheme、EIP-55 警告等是**本地一致性/卫生启发式**，不是 Kite 官方限额。
 - 官方服务仓库中的 x402 流程通过 Pieverse facilitator 在 Kite 链结算；本仓库的 mock facilitator 只**模拟**这一角色，不连接 `facilitator.pieverse.io`，也不发送 RPC 请求。
-- 开发期对官方仓库的核对是只读的（GitHub API / 本地克隆只读查看）；**测试只访问 localhost mock 临时端口或注入的离线 fetch**，不访问任何外部网络；外部访问入口只有两个显式命令：`facilitator`（单次 `GET /supported`）与 `chain-check`（只读 JSON-RPC `eth_chainId` + `eth_call`）。
-- 本仓库的 mock facilitator 不连接 `facilitator.pieverse.io`；mock RPC 测试不连接 `rpc.gokite.ai` / `rpc-testnet.gokite.ai`。只有显式运行 `facilitator` 或 `chain-check` 子命令时才会访问对应外部端点，且从不调用 `/verify` `/settle`、从不签名或广播交易。
+- 开发期对官方仓库的核对是只读的（GitHub API / 本地克隆只读查看）；**测试只访问 localhost mock 临时端口或注入的离线 fetch**，不访问任何外部网络；外部访问入口只有三个显式命令：`facilitator`（单次 `GET /supported`）、`chain-check`（只读 JSON-RPC `eth_chainId` + `eth_call`）与 `scan-manifest`（对 manifest 中各端点各发一次未支付 HTTP 请求，除非使用注入 fetch）。
+- 本仓库的 mock facilitator 不连接 `facilitator.pieverse.io`；mock RPC 测试不连接 `rpc.gokite.ai` / `rpc-testnet.gokite.ai`。只有显式运行 `facilitator`、`chain-check` 或 `scan-manifest` 子命令时才会访问对应外部端点；`facilitator`/`chain-check` 从不调用 `/verify` `/settle`、从不签名或广播交易；`scan-manifest` 从不发送支付凭证，只做未支付 GET/POST 等探测。
 
 **2026-12-17 真实只读核验（详见 [docs/VERIFICATION.md](docs/VERIFICATION.md) §2.2）：**
 
@@ -106,9 +108,13 @@
         │                                 │                                 │
         ▼                                 └──────────────┬──────────────────┘
   Report (src/report.ts)                                 ▼
-  human / JSON + 退出码                    tests/（248 个离线测试）
+  human / JSON / SARIF 2.1.0 + 退出码       tests/（294 个离线测试）
 
-  显式只读联网命令（不在离线规则链内）:
+  Manifest 批量扫描（显式只读未支付 live 请求）:
+  ScanManifest (src/scan-manifest.ts) — validate service.yaml → build URLs → scanUrl ×N (bounded concurrency) → human/JSON
+  Sarif (src/sarif.ts) — SARIF 2.1.0（scan-manifest 与 scan 共用规则映射 / X402-NET）
+
+  其他显式只读联网命令（不在离线规则链内）:
   FacilitatorCheck (src/facilitator-check.ts) — 单次 GET /supported → FAC-001..FAC-007
   ChainCheck (src/chain-check.ts) — eth_chainId + eth_call → CHAIN-001..CHAIN-007
 ```
@@ -125,7 +131,7 @@ x402-doctor/
 ├── examples/service.yaml          # 可校验的虚构测试网 manifest 示例
 ├── scripts/action-scan.sh
 ├── src/
-│   ├── cli.ts                     # scan / mock / check-manifest / facilitator / chain-check / rules
+│   ├── cli.ts                     # scan / mock / check-manifest / scan-manifest / facilitator / chain-check / rules
 │   ├── config.ts                  # Kite 网络/资产默认值与 --config 覆盖
 │   ├── parser.ts                  # v1/v2 challenge 解析与结构化错误
 │   ├── rules.ts                   # 17 条 X402 规则与汇总
@@ -135,13 +141,15 @@ x402-doctor/
 │   ├── facilitator-check.ts       # 只读 GET /supported（FAC-001..FAC-007）
 │   ├── chain-check.ts             # 只读 JSON-RPC 链上核验（CHAIN-001..CHAIN-007）与 ABI 解码
 │   ├── mock.ts                    # localhost mock facilitator + 卖方 + 上游
-│   ├── manifest.ts                # service.yaml 校验
+│   ├── manifest.ts                # service.yaml 校验 + 类型化解析（scan-manifest 复用）
+│   ├── scan-manifest.ts           # manifest 批量未支付扫描、URL 构建、并发池、报告格式化
+│   ├── sarif.ts                   # SARIF 2.1.0 生成（X402-001..017 + 合成 X402-NET）
 │   ├── report.ts                  # human / JSON 报告渲染
 │   ├── test-keys.ts               # 公开、确定性的 TEST-ONLY 密钥
 │   ├── errors.ts / version.ts
 │   ├── crypto/{keccak,secp256k1,eip712}.ts
 │   └── util/{address,base64,hex,stable-json}.ts
-└── tests/                         # 12 个测试文件、248 个测试
+└── tests/                         # 13 个测试文件、294 个测试
 ```
 
 ---
@@ -153,7 +161,7 @@ x402-doctor/
 ```bash
 cd x402-doctor
 bun --version          # 开发验证环境：1.4.5
-bun test               # 248 pass / 0 fail (12 files)
+bun test               # 294 pass / 0 fail (13 files)
 bun src/cli.ts --help
 ```
 
@@ -464,15 +472,244 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 
 > 以上为 2026-12-18 一次真实只读观测；`--format json` 输出完整 `target` / `scope` / `rpc` / `onChain` / `findings` / `notEvaluated` / `summary`。测试网 `version()` revert 是实测到的合约接口差异，已如实记录；详见 `docs/VERIFICATION.md` §2.3。
 
-### 6.12 退出码
+### 6.12 `scan-manifest <service.yaml>`（manifest 批量未支付扫描）
+
+```bash
+bun src/cli.ts scan-manifest examples/service.yaml
+bun src/cli.ts scan-manifest service.yaml --format json --concurrency 2 --timeout 5000
+bun src/cli.ts scan-manifest service.yaml --format sarif --include-reports
+bun src/cli.ts scan-manifest service.yaml --base-url http://127.0.0.1:4020   # 本地 mock / 预发覆盖
+```
+
+**行为与设计（已由 `tests/scan-manifest.test.ts` 固定）：**
+
+- **先校验 manifest**：复用 `check-manifest` 的同一套 `src/manifest.ts` 校验。缺失/不可读文件 → `FILE_READ_FAILED`；schema 校验失败 → `MANIFEST_INVALID`；`draft` 且无 `base_url` → `MANIFEST_NO_BASE_URL`；`--base-url` 非 http/https 或带 query/hash → `INVALID_BASE_URL`。以上均为 CLI 级错误，退出码 **2**，`--format json|sarif` 时输出 `{ "error": { "code", "message" } }`。`check-manifest` 原有行为与退出码（非法 manifest → 1）不变。
+- **URL 构造**：`base_url`（去除末尾 `/`）+ `endpoint.path`。`{name}`（路径任意位置）与 `:name`（整段路径）占位符只从 `example_request.query[name]` 的字符串/有限数字/布尔值（空串视为缺失）取值并百分号编码，取用后该 key 不再作为 query 参数；其余原始类型 query 按原顺序作为 URL 查询参数（对象/数组/null 忽略）。若任一占位符无法解析（含 `{123}`、未闭合 `{`），端点标记 `status: "skipped"`、`url: null`、`skipReason: { code: "UNRESOLVED_PATH_PLACEHOLDER", message, placeholders }`，**不发出任何请求**。
+- **请求**：对每个可扫描端点调用现有 `scanUrl({ url, method: endpoint.method, timeoutMs, config })`——只发一次未支付 HTTP 请求；不带 `PAYMENT-SIGNATURE` / `X-Payment` / 任何支付凭证，不自动生成支付，不发送 `example_request.headers` 或 `example_request.body`（`scanUrl` 只发 `Accept`/`User-Agent`，也不发请求体），`redirect: "manual"`，body 上限 128 KiB。`example_request.headers` 中可能含敏感头，因此被有意忽略。
+- **并发与顺序**：`--concurrency <n>` 范围 1–16，默认 4；内部 worker 池按下标预分配结果，最终 `endpoints[]` 顺序始终与 manifest 一致。`--timeout <ms>` 默认 8000（每个端点独立超时）。
+- **端点错误**：单个端点 fetch 失败/超时/读取 body 失败被捕获为该端点 `status: "error"` + `error: { code, message }`（如 `FETCH_FAILED`），不中断其他端点；`summary.error > 0` 使 verdict 为 `fail`、退出码 1。
+- **报告体积**：JSON 默认在每个 scanned 端点内嵌 `findings[]`（规则结果）与 `scanSummary`，不含完整 `ScanReport`（`scanReport: null`）；`--include-reports` 才会内嵌完整 `scanReport`（含 challenge 摘要等），体积更大。
+- **`--base-url <url>`**：可选覆盖 `manifest.base_url`（允许 http/https，仅用于把同一 manifest 指向本地 mock / 预发环境）；报告 `target.base_url_source` 标记为 `"override"`，否则为 `"manifest"`。
+- **JSON 报告结构**：`reportVersion: 1`、`tool`、`target`（`file`/`name`/`display_name`/`status`/`network`/`base_url`/`base_url_source`）、`scope`（固定 `{ liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`）、`options`（`concurrency`/`timeoutMs`/`includeReports`）、`endpoints[]`（`index`/`method`/`path`/`url`/`status: scanned|skipped|error`/`skipReason`/`httpStatus`/`scanSummary`/`findings`/`error`/`scanReport`）、`summary`（`endpointsTotal`/`scanned`/`skipped`/`error`/`pass`/`warn`/`fail`/`verdict`）与 `notEvaluated`（固定列出 `X402-016`/`X402-017` 未回放原因）。`pass`/`warn`/`fail` 是全部 scanned 端点的规则结果计数；`verdict` 为 `fail` 当且仅当 `fail > 0 || error > 0`，否则 `warn > 0` 时 `warn`，否则 `pass`。
+- **结果不含时间戳/随机数**，相同响应下报告稳定可断言、SARIF 指纹稳定。
+
+**本地 mock 真实运行输出（2026-12-19；`bun src/cli.ts mock --port 4031` + 下述虚构 manifest + `--base-url http://127.0.0.1:4031`，不涉及外网或真实结算）：**
+
+演示 manifest（`/tmp/x402-demo-service.yaml`，校验通过：`base_url: https://mock.example.com`，`status: testnet`，`network: eip155:2368`）包含 3 个端点：`GET /v1/weather`（`example_request.query.city: demo`）、`GET /v1/broken`、`GET /v1/cities/{city}`（无 query 替换值）。
+
+```text
+$ bun src/cli.ts scan-manifest /tmp/x402-demo-service.yaml --base-url http://127.0.0.1:4031 --concurrency 2
+x402-doctor v0.1.0 — service.yaml 批量端点扫描
+
+Manifest  : /tmp/x402-demo-service.yaml · local-mock-demo · testnet · eip155:2368
+Base URL  : http://127.0.0.1:4031
+            （由 --base-url 覆盖 manifest.base_url）
+请求范围  : 未支付 HTTP 请求（不带支付凭证）· concurrency=2 · timeout=8000ms
+结论      : FAIL — 2 scanned / 1 skipped / 0 error · 22 pass / 1 warn / 7 fail
+
+范围说明  : 对 manifest 中的端点发送显式 live 只读未支付请求；不发送支付凭证、不调用 /verify /settle、不签名、不广播交易，也不证明链上结算。
+
+端点结果
+--------
+[1] GET http://127.0.0.1:4031/v1/weather?city=demo → HTTP 402 · PASS (15 pass / 0 warn / 0 fail)
+[2] GET http://127.0.0.1:4031/v1/broken → HTTP 402 · FAIL (7 pass / 1 warn / 7 fail)
+      [FAIL] X402-004  版本与字段名、网络格式一致：x402 v2 字段名或网络格式不一致（选项 0）
+      [FAIL] X402-005  network 解析到 Kite 链：选项 0 的 network 未解析到 Kite 链（eip155:2366 / eip155:2368）
+      [FAIL] X402-006  asset 合法且匹配 Kite 资产表：asset 校验失败：[0] ZERO_ADDRESS
+      [FAIL] X402-007  amount 为正整数且在合理范围：amount 无效：[0] MISSING
+      [FAIL] X402-008  payTo 合法非零且不是 asset 合约：payTo 校验失败：[0] INVALID_ADDRESS
+      [FAIL] X402-009  maxTimeoutSeconds 为 1–300 的整数：maxTimeoutSeconds 无效：[0] TOO_LARGE
+      [FAIL] X402-010  extra.name/version 存在且非空：extra.name/version 缺失或为空：选项 0
+      [WARN] X402-011  EIP-712 域匹配 Kite 资产：部分选项网络无法解析，无法核对 EIP-712 域
+[3] GET /v1/cities/{city} → SKIPPED (UNRESOLVED_PATH_PLACEHOLDER: path 含未解析的占位符：{city}（example_request.query 未提供可替换的字符串/数字/布尔值）)
+
+未评估    : X402-016（需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证））；X402-017（需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证））
+```
+
+退出码 `1`。同一运行的 `--format json` 结构片段（`findings` 仅保留非 pass 项示意）：
+
+```json
+{
+  "reportVersion": 1,
+  "tool": { "name": "x402-doctor", "version": "0.1.0" },
+  "target": {
+    "file": "/tmp/x402-demo-service.yaml",
+    "name": "local-mock-demo",
+    "display_name": "Local Mock Demo Service",
+    "status": "testnet",
+    "network": "eip155:2368",
+    "base_url": "http://127.0.0.1:4031",
+    "base_url_source": "override"
+  },
+  "scope": {
+    "liveNetworkRequests": true,
+    "unpaidRequestsOnly": true,
+    "paymentsSent": false,
+    "onChainSettlementVerified": false,
+    "readOnly": true
+  },
+  "options": { "concurrency": 2, "timeoutMs": 8000, "includeReports": false },
+  "endpoints": [
+    {
+      "index": 0,
+      "method": "GET",
+      "path": "/v1/weather",
+      "url": "http://127.0.0.1:4031/v1/weather?city=demo",
+      "status": "scanned",
+      "skipReason": null,
+      "httpStatus": 402,
+      "scanSummary": { "pass": 15, "warn": 0, "fail": 0, "total": 15, "verdict": "pass" },
+      "findings": [],
+      "error": null,
+      "scanReport": null
+    },
+    {
+      "index": 1,
+      "method": "GET",
+      "path": "/v1/broken",
+      "url": "http://127.0.0.1:4031/v1/broken",
+      "status": "scanned",
+      "skipReason": null,
+      "httpStatus": 402,
+      "scanSummary": { "pass": 7, "warn": 1, "fail": 7, "total": 15, "verdict": "fail" },
+      "findings": [ { "id": "X402-004", "status": "fail", "title": "版本与字段名、网络格式一致", "message": "x402 v2 字段名或网络格式不一致（选项 0）", "evidence": { "version": 2, "options": [ { "index": 0, "ok": false, "network": "base", "networkFormatOk": false } ] } } ],
+      "error": null,
+      "scanReport": null
+    },
+    {
+      "index": 2,
+      "method": "GET",
+      "path": "/v1/cities/{city}",
+      "url": null,
+      "status": "skipped",
+      "skipReason": { "code": "UNRESOLVED_PATH_PLACEHOLDER", "message": "path 含未解析的占位符：{city}（example_request.query 未提供可替换的字符串/数字/布尔值）", "placeholders": ["{city}"] },
+      "httpStatus": null,
+      "scanSummary": null,
+      "findings": [],
+      "error": null,
+      "scanReport": null
+    }
+  ],
+  "summary": { "endpointsTotal": 3, "scanned": 2, "skipped": 1, "error": 0, "pass": 22, "warn": 1, "fail": 7, "verdict": "fail" },
+  "notEvaluated": [
+    { "id": "X402-016", "reason": "需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证）" },
+    { "id": "X402-017", "reason": "需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证）" }
+  ]
+}
+```
+
+### 6.13 SARIF 2.1.0 输出与 GitHub code scanning 集成
+
+`scan-manifest --format sarif` 与单个 `scan --format sarif` 共用 `src/sarif.ts` 的生成逻辑：
+
+- 顶层：`"$schema": "https://json.schemastore.org/sarif-2.1.0.json"`、`"version": "2.1.0"`、`runs[0]`。
+- `runs[0].tool.driver`：`name: "x402-doctor"`、`version: "0.1.0"`、`informationUri: "https://github.com/Zymonody7/x402-doctor"`、`rules[]` 只包含本次结果中**实际出现**的规则（按 `X402-001`..`X402-017` 顺序；若存在端点请求错误则追加合成的 `X402-NET`），每项含 `id`、`name`、`shortDescription.text`（规则中文 title）、`fullDescription.text`（`RULE_DEFINITIONS.summary`）、`helpUri`、`defaultConfiguration.level: "error"` 与 `properties`（`group`/`when`）。
+- `runs[0].automationDetails.id`：`x402-doctor/scan-manifest` 或 `x402-doctor/scan`。
+- `runs[0].results[]`：仅输出 `fail` → `level: "error"`、`warn` → `level: "warning"`（pass 不输出）；含 `ruleId`、`ruleIndex`、`message.text`（含 `[METHOD path]`、中文 title、说明与证据摘要）、`locations[0].physicalLocation.artifactLocation.uri`（`scan-manifest` 使用 manifest 路径：相对路径规范化/百分号编码，绝对路径转为 `file:///...`；`scan` 使用目标 URL）、`region.startLine: 1`、`properties`（`endpointIndex`/`endpointMethod`/`endpointPath`/`endpointUrl`/`httpStatus`/`title`/`status`/`evidence`）与稳定 `partialFingerprints["x402Doctor/v1"]`（Keccak-256 截断，基于规则 + 端点 + 状态 + 消息，跨运行稳定）。有结果时 `artifacts` 列出对应 artifact URI。
+- `X402-NET` 是**合成操作规则**（`properties.synthetic: true`），专门表示 `scan-manifest` 中某个端点的未支付请求失败（网络错误/超时等），不计入 17 条稳定协议规则，也不出现在 `rules` 目录中。
+
+本地 mock 真实运行（与 §6.12 同一命令，`--format sarif`）输出片段：
+
+```json
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "x402-doctor",
+          "version": "0.1.0",
+          "informationUri": "https://github.com/Zymonody7/x402-doctor",
+          "rules": [
+            {
+              "id": "X402-004",
+              "name": "X402-004",
+              "shortDescription": { "text": "版本与字段名、网络格式一致" },
+              "fullDescription": { "text": "v2 uses amount + CAIP-2 network and must not include maxAmountRequired; v1 uses maxAmountRequired + a short network name and must not include amount." },
+              "helpUri": "https://github.com/Zymonody7/x402-doctor/blob/main/README.md",
+              "defaultConfiguration": { "level": "error" },
+              "properties": { "group": "consistency", "when": "challenge", "title": "版本与字段名、网络格式一致" }
+            }
+          ]
+        }
+      },
+      "automationDetails": { "id": "x402-doctor/scan-manifest" },
+      "results": [
+        {
+          "ruleId": "X402-004",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": { "text": "[GET /v1/broken] 版本与字段名、网络格式一致：x402 v2 字段名或网络格式不一致（选项 0）" },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "file:///tmp/x402-demo-service.yaml" },
+                "region": { "startLine": 1 }
+              }
+            }
+          ],
+          "properties": {
+            "endpointIndex": 1,
+            "endpointMethod": "GET",
+            "endpointPath": "/v1/broken",
+            "endpointUrl": "http://127.0.0.1:4031/v1/broken",
+            "httpStatus": 402,
+            "title": "版本与字段名、网络格式一致",
+            "status": "fail",
+            "evidence": { "version": 2, "options": [ "…" ] }
+          },
+          "partialFingerprints": { "x402Doctor/v1": "0x…" }
+        }
+      ],
+      "artifacts": [{ "location": { "uri": "file:///tmp/x402-demo-service.yaml" } }]
+    }
+  ]
+}
+```
+
+（以上为片段示意，`evidence` 与指纹已截断；该运行共 8 条 results：7 条 `error` + 1 条 `warning`，`driver.rules` 含 `X402-004`..`X402-011`。）
+
+**GitHub code scanning 集成示例（未在本仓库托管 runner 上实际执行上传）：**
+
+```yaml
+permissions:
+  contents: read
+  security-events: write        # 上传 SARIF 到 code scanning 需要该权限
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: oven-sh/setup-bun@v2
+    with:
+      bun-version: '1.4.5'
+  - name: Scan manifest (SARIF)
+    run: |
+      set +e
+      bun src/cli.ts scan-manifest services/my-service/service.yaml --format sarif > x402-doctor.sarif
+      code=$?
+      set -e
+      # 0 = clean/warn, 1 = rule failures or endpoint errors (SARIF still valid), 2 = usage/manifest error
+      test "$code" -eq 0 -o "$code" -eq 1
+  - uses: github/codeql-action/upload-sarif@v3
+    if: always()
+    with:
+      sarif_file: x402-doctor.sarif
+      category: x402-doctor
+```
+
+- 在 CI 中请传入**仓库相对路径**的 manifest，这样 `artifactLocation.uri` 为仓库相对路径，GitHub code scanning 才能在对应文件上展示告警（当前实现统一指向 manifest 的 `region.startLine: 1`，并通过 `properties.endpointPath` 标识具体端点）。绝对路径会输出为 `file:///...`。
+- 退出码 `2`（用法/manifest 无效）不会产生 SARIF，需在调用 `upload-sarif` 前自行判断。
+- **诚实声明**：本仓库 `.github/workflows/x402-doctor.yml` 目前只运行 `bun test` 与 `check-manifest`（以及手动触发的单端点 `scan`）；上面的 `upload-sarif` 步骤是文档示例，**尚未在本仓库的 GitHub 托管 runner 上实际运行验证**。SARIF 的本地结构/字段已由 `tests/scan-manifest.test.ts` 离线断言。
+
+### 6.14 退出码
 
 | 退出码 | 含义 |
 |---|---|
-| `0` | 没有失败规则（警告默认不导致非零；加 `--fail-on-warn` 后警告也返回 1；`chain-check` 的 warn 不阻断） |
-| `1` | 至少一条规则 fail（`scan`、`facilitator` 或 `chain-check`）；或 `check-manifest` 校验失败；或 Action 脚本扫描失败 |
-| `2` | 用法/配置/网络/文件/支付生成错误（doctor 未能完成检查；`chain-check` 的 `INVALID_RPC_URL`、`FETCH_FAILED` 也属此类）；`--format json` 时输出 `{ "error": { "code", "message" } }` |
+| `0` | 没有失败规则（警告默认不导致非零；加 `--fail-on-warn` 后警告也返回 1；`chain-check` 的 warn 与 `scan-manifest` 的 skipped 不阻断） |
+| `1` | 至少一条规则 fail（`scan`、`scan-manifest`、`facilitator` 或 `chain-check`）；或 `scan-manifest` 存在端点级 `error`（如 `FETCH_FAILED`/超时）；或 `check-manifest` 校验失败；或 Action 脚本扫描失败 |
+| `2` | 用法/配置/网络/文件/支付生成错误（doctor 未能完成检查；`chain-check` 的 `INVALID_RPC_URL`、`FETCH_FAILED` 也属此类；`scan-manifest` 的 `FILE_READ_FAILED`、`MANIFEST_INVALID`、`MANIFEST_NO_BASE_URL`、`INVALID_BASE_URL`、`INVALID_OPTIONS` 亦同）；`--format json|sarif` 时输出 `{ "error": { "code", "message" } }` |
 
-> 对于 `scan`，**只有初始未支付请求失败**（连接失败/超时）会以退出码 2 结束；如果支付回放请求失败，会体现在报告里（`paidProbe.fetchError`，`X402-016/017` fail），退出码为 1。对于 `chain-check`，网络错误/超时以退出码 2 结束；RPC 可达但 HTTP 非 200、非法 JSON 或 JSON-RPC error 属于报告内的 `CHAIN-001` fail（退出码 1）。
+> 对于 `scan`，**只有初始未支付请求失败**（连接失败/超时）会以退出码 2 结束；如果支付回放请求失败，会体现在报告里（`paidProbe.fetchError`，`X402-016/017` fail），退出码为 1。对于 `chain-check`，网络错误/超时以退出码 2 结束；RPC 可达但 HTTP 非 200、非法 JSON 或 JSON-RPC error 属于报告内的 `CHAIN-001` fail（退出码 1）。对于 `scan-manifest`，CLI/文件/manifest/参数错误退出码 2；单个端点的网络失败/超时只使该端点成为 `error`，其余端点继续扫描，整批 verdict 为 `fail`、退出码 1。
 
 ---
 
@@ -520,6 +757,10 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 - `CHAIN-001` fail 时不下发 `eth_call`，`CHAIN-002`..`CHAIN-007` 列入 `notEvaluated[]`；`CHAIN-002` fail（chainId 不匹配）时仍继续评估 token 合约字段，便于定位问题。
 - 报告的 `scope` 固定为 `{ "liveReadOnly": true, "mutationsPerformed": false, "onChainSettlementVerified": false, "transactionsBroadcast": false }`；`rpc.chainId` / `rpc.tokenCalls[]` 记录每次请求的 `httpStatus`、`bodyBytesRead`、`bodyTruncated` 与错误。
 - 真实 Kite RPC 运行结果：testnet `CHAIN-004` warn（`version()` revert），其余 pass；mainnet 全部 pass（见 §6.11 与 `docs/VERIFICATION.md` §2.3）。
+
+### 7.2 SARIF 合成规则
+
+`--format sarif` 仅额外定义一个不在 17 条协议规则内的合成规则 `X402-NET`（`properties.synthetic: true`），用于 `scan-manifest` 中端点级请求失败（网络错误/超时/读取失败）。它在 SARIF 中映射为 `level: "error"`，不计入 `X402-001`..`X402-017` 的编号或 `rules` 目录；JSON 报告中对应端点的 `status: "error"` 与 `error: { code, message }`。
 
 ---
 
@@ -600,9 +841,10 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 
 - Action 在规则失败时以退出码 `1` 失败（阻断 CI），运行错误退出码 `2`；`outputs.exit-code` 与 `outputs.report` 可用于后续步骤。
 - `scripts/action-scan.sh` 可在本地直接运行（测试覆盖）：`ACTION_PATH=$PWD INPUT_URL=... INPUT_FORMAT=json GITHUB_OUTPUT=/tmp/out RUNNER_TEMP=/tmp bash scripts/action-scan.sh`。
-- 仓库内示例 workflow：`.github/workflows/x402-doctor.yml`。它在 push / PR 时运行 `bun test` 与示例 manifest 校验；在 `workflow_dispatch` 时对输入的 URL 运行本 Action 并上传报告。
+- 仓库内示例 workflow：`.github/workflows/x402-doctor.yml`。它在 push / PR 时运行 `bun test` 与示例 manifest 校验；在 `workflow_dispatch` 时对输入的 URL 运行本 Action 并上传报告。（workflow 文件中另有注释形式的 `scan-manifest --format sarif` + `upload-sarif` 示例，未启用、未在托管 runner 上验证。）
 - **说明**：仓库于 2026-12-18 发布到公开 GitHub 仓库 `Zymonody7/x402-doctor`；push 触发的 `tests` job 见 Actions 记录。手动 `workflow_dispatch` 的 `scan` job（使用 `./` 本地 Action 扫描真实 URL）尚未在托管 runner 上实际运行过；本地已用 `bash scripts/action-scan.sh` 对 mock 端点真实执行并断言退出码/报告（见 `tests/action.test.ts`）。
-- 安全提示：`generate-payment: true` 会向目标端点发送真实 HTTP 付费请求（携带测试签名的授权）；不要对真实生产卖方随意启用，除非你确认测试行为可接受。`payment` 输入应来自 secrets，不要硬编码。
+- **scan-manifest + SARIF**：`scan-manifest` 已支持 `--format sarif`（见 §6.13），可作为独立 CI 步骤或 composite Action 之后的步骤输出 `x402-doctor.sarif`。当前 `action.yml` 只封装单 URL 的 `scan`（`url` 输入必填，`format` 文档为 human/json）；本项目**没有**在托管 runner 上实际上传过 SARIF 到 GitHub code scanning。
+- 安全提示：`generate-payment: true` 会向目标端点发送真实 HTTP 付费请求（携带测试签名的授权）；不要对真实生产卖方随意启用，除非你确认测试行为可接受。`payment` 输入应来自 secrets，不要硬编码。`scan-manifest` 默认对 manifest 中的所有端点发送未支付 HTTP 请求——在 CI 中运行前请确认目标主机同意被探测，`--base-url` 可指向本地 mock 或预发环境。
 
 ---
 
@@ -618,6 +860,7 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 - `check-manifest` 与官方 schema 核心规则一致（基于 commit `893a2750` 的只读核对）。
 - `facilitator` 命令：7 条 FAC 规则的全部 pass/warn/fail 分支、URL 归一化、超时、截断、非 200、非 JSON、网络错误与 CLI 退出码，使用本地 `127.0.0.1` 服务器与注入 fetch 覆盖。
 - `chain-check` 命令：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256 及畸形数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支、JSON-RPC 2.0 信封校验、HTTP 非 200 / JSON-RPC error / 非法 JSON / 截断 / 超时 / 网络错误、请求形状断言（仅 `eth_chainId` + `eth_call`，无凭证头，`redirect: "manual"`）、报告格式化，以及本地 `127.0.0.1` mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help（`tests/chain-check.test.ts`，46 tests）。mock 数据明确由测试构造，不是链上事实。
+- `scan-manifest` 命令（全部离线，`tests/scan-manifest.test.ts`，46 tests）：URL 拼接/规范化、原始类型 query 参数、`{city}` / `:id` 占位符替换与消费、未解析占位符/畸形占位符/非原始值的结构化跳过、`manifest.ts` 类型化解析（不改变 `check-manifest` 行为）、混合场景（pass/warn/fail/skipped/error）汇总与退出码、并发上限（1/2）与顺序稳定性、每端点超时隔离、`example_request.headers/body` 不发送、无任何支付头（本地 `127.0.0.1` 服务器实测）、`--include-reports`、`--base-url`、`--config` 透传、`--fail-on-warn`、非法 manifest/缺文件/draft 无 base_url/坏参数/坏 base-url/坏 config 的退出码 2、human/JSON 输出、SARIF 2.1.0 结构与字段断言（`$schema`/`version`/driver rules/results 级别映射/`artifactLocation.uri`/`ruleIndex`/`partialFingerprints`/`X402-NET`），以及 `scan --format sarif`。
 
 ### 真实外部只读核验（2026-12-17 / 2026-12-18，非链上结算）
 
@@ -625,6 +868,7 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 - **官方模板端到端扫描**：将官方 `gokite-ai/kite-x402-services`（commit `893a2750`）的 `templates/typescript-express` 本地运行（Bun 1.4.5 执行 `src/index.ts`），其 `/v1/forecast` 真实返回 HTTP 402 + `PAYMENT-REQUIRED`（由官方 `@x402/express` 2.25.0 生成）。`x402-doctor scan` 对 testnet（pieUSD, `eip155:2368`, 60s timeout）与 mainnet（USDC.e, `eip155:2366`）两个实例均给出 **15 pass / 0 warn / 0 fail**。
 - **真实 Kite RPC 只读链上核验（2026-12-18）**：`bun src/cli.ts chain-check` 对 `https://rpc-testnet.gokite.ai`（testnet）与 `https://rpc.gokite.ai`（mainnet）各执行 1 次 `eth_chainId` + 5 次 `eth_call`（全部 HTTP 200）。testnet：chainId `0x940`(2368)、name `"pieUSD"`、decimals 18、symbol `"pieUSD"`、`DOMAIN_SEPARATOR 0x0523…b182` 与本地计算一致，`version()` 返回 `-32000 execution reverted` → `CHAIN-004` warn → **6 pass / 1 warn / 0 fail**（退出码 0）。mainnet：chainId `0x93e`(2366)、name `"Bridged USDC (Kite AI)"`、version `"2"`、decimals 6、symbol `"USDC.e"`、`DOMAIN_SEPARATOR 0x5d95…a6d` 与本地计算一致 → **7 pass / 0 warn / 0 fail**（退出码 0）。
 - 以上各项均为只读：没有调用 `/verify` 或 `/settle`，没有提交任何签名或支付头，没有签名/广播交易、没有资金移动；`chain-check` 仅调用 `eth_chainId` 与 `eth_call(..., "latest")`。
+- **2026-12-19 `scan-manifest` 本地 mock 运行**：对本地 `bun src/cli.ts mock --port 4031` 使用虚构 manifest 运行 `scan-manifest --base-url http://127.0.0.1:4031 --concurrency 2`（见 §6.12），得到 2 scanned / 1 skipped / 0 error（15 pass 的合规端点 + 7 fail/1 warn 的 broken 端点 + 未解析占位符跳过），`--format sarif` 输出 8 条 results。仅为本地 mock 演示；**未**对真实的已部署 HTTPS 服务运行 `scan-manifest`，也**未**在 GitHub 托管 runner 上执行 `upload-sarif`。
 
 ### 离线模拟 / 未验证（不要当作事实）
 
@@ -633,6 +877,8 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 - 未调用真实 facilitator 的 `/verify` 或 `/settle`，未在真实 Kite 链上完成支付/结算；未使用 `kpass`；未验证真实资金扣减/到账。`facilitator` 命令只核对 `/supported` 的声明，不代表真实结算可用。
 - 远端卖方的 `PAYMENT-RESPONSE` 只校验结构，无法证明其来自真实 facilitator 或已上链；生产环境应自行向 facilitator/链上核验交易。
 - 远端卖方的上游日志是否泄漏凭证无法由黑盒 `scan` 观察；`X402-016` 覆盖客户端可见回显，`X402-015` 覆盖 challenge 中的敏感字段名，上游转发问题由本地 mock 上游和代码审查覆盖。
+- `scan-manifest` 默认会对 manifest 中所有可解析端点发出**真实未支付 HTTP 请求**（显式运行才联网）：不携带任何支付凭证，不调用 facilitator `/verify` `/settle`，不签名/广播交易，不证明结算；`example_request.headers` 与 `example_request.body` 被有意忽略（避免发送可能含敏感值的头/体），`redirect: "manual"` 且 body 读取上限 128 KiB。端点级错误只影响该端点结果与整批 verdict，不会中止其他端点。`--format sarif` 的 `X402-NET` 是操作错误映射，不是协议规则。`--base-url` 仅用于覆盖目标主机（本地 mock/预发）。
+- 自动化测试中 `scan-manifest` 通过本地 `127.0.0.1` fixture 服务器（配 `--base-url` / `baseUrlOverride`）或注入 `fetchImpl` 运行，不访问外部网络；文档中 §6.12/§6.13 的演示输出来自本地 mock 真实运行。
 - v1 短网络别名是本地可配置假设，不是官方确认；详见第 3 节与 `docs/VERIFICATION.md`。
 - 自定义实现的密码学代码没有经过第三方审计；仅用于测试/检查夹具，不应作为生产钱包/托管组件。
 - 默认公共 RPC 返回值的可信度未被独立验证（只依赖其 `eth_chainId` 与合约返回值）；`eth_call(..., "latest")` 是某一时间点的状态，真实观测仅覆盖 2026-12-18 一次。GitHub 托管 runner 上已运行 push 触发的 `tests` job（`bun test` + `check-manifest`，2026-12-18 run 50215111319 成功）；手动 `workflow_dispatch` 的 `scan` job 尚未在托管 runner 上执行。
@@ -659,10 +905,10 @@ bun test
 ```text
 bun test v1.4.5 (a7733435c)
 
- 248 pass
+ 294 pass
  0 fail
- 1403 expect() calls
-Ran 248 tests across 12 files. [2.42s]
+ 1737 expect() calls
+Ran 294 tests across 13 files. [3.90s]
 ```
 
 测试文件与覆盖面：
@@ -681,17 +927,18 @@ Ran 248 tests across 12 files. [2.42s]
 | `tests/action.test.ts` | `action.yml` / workflow YAML、Action 脚本本地真实执行 |
 | `tests/facilitator-check.test.ts` | URL 归一化、FAC-001..007 纯函数分支、注入 fetch、超时/截断/网络错误、本地 HTTP 服务器的 CLI 退出码与 help |
 | `tests/chain-check.test.ts` | ABI 解码（string/bytes32/uint/畸形）、CHAIN-001..007 全部分支、JSON-RPC/HTTP/超时/截断/网络错误、请求形状、报告格式化、本地 mock JSON-RPC 服务器的 CLI 退出码与 help（46 tests） |
+| `tests/scan-manifest.test.ts` | URL 构建/占位符跳过、类型化 manifest 解析、并发与顺序、混合汇总/退出码、超时隔离、无支付头、`--base-url`/`--config`/`--include-reports`/`--fail-on-warn`、human/JSON/SARIF 2.1.0 结构与 `scan --format sarif`（46 tests） |
 
-测试全部只访问 `127.0.0.1` 的临时端口或使用注入的离线 fetch；不依赖外网、真实资金或任何凭证。真实 facilitator、官方模板与真实 Kite RPC 的只读核验是手动执行的可选步骤（见 §6.10、§6.11 与 `docs/VERIFICATION.md`），不在 `bun test` 中。
+测试全部只访问 `127.0.0.1` 的临时端口或使用注入的离线 fetch；不依赖外网、真实资金或任何凭证。真实 facilitator、官方模板与真实 Kite RPC 的只读核验是手动执行的可选步骤（见 §6.10、§6.11 与 `docs/VERIFICATION.md`），`scan-manifest` 的测试只连接本地 fixture 或注入 fetch；均不在 `bun test` 中访问外网。
 
 ---
 
 ## 13. Roadmap
 
+- **~~manifest 批量端点扫描 + SARIF 2.1.0 输出~~（2026-12-19 完成）**：`scan-manifest` 复用 manifest 校验与 `scanUrl`，支持并发上限、占位符跳过、端点级错误隔离、human/JSON/SARIF 2.1.0 输出与 `--base-url` 本地覆盖；`scan` 也支持 `--format sarif`。离线测试 46 个（`tests/scan-manifest.test.ts`）；GitHub code scanning 的 `upload-sarif` 仅提供文档示例，未在托管 runner 实测。后续可扩展：SARIF 精确行号（映射到 manifest 对应 endpoint 行）、`--format sarif` 用于 `facilitator`/`chain-check`、Action 对 manifest 的原生输入。
 - **~~v0.2 只读链上核验（默认关闭）~~（已在 v0.1.0 增量中完成）**：`chain-check` 已实现可选 RPC `eth_chainId` / `eth_call` 核对 token `name()` / `version()` / `decimals()` / `symbol()` / `DOMAIN_SEPARATOR`，仅在显式运行时联网，保持离线测试默认路径；2026-12-18 已对真实 testnet/mainnet RPC 只读运行（testnet `CHAIN-004` warn：`version()` revert；mainnet 全部 pass）。后续可扩展：多 RPC 交叉比对、`eth_getCode` 合约存在性、EIP-1967 代理实现地址读取、余额/allowance 只读检查。
 - **真实 Kite testnet 手动验收脚本**：用 `kpass sandbox` + pieUSD 做可选付费冒烟测试（不纳入离线 `bun test`），产出带链上交易证据的报告。
-- **SARIF 输出**与 GitHub code scanning 集成；`--format sarif`。
-- **更多规则**：付费后响应缓存/CORS 暴露头检查、`X-Payment-Required` 兼容头、多个 endpoint 的 manifest 批量扫描、对 facilitator `/verify` 的显式兼容探测。
+- **更多规则**：付费后响应缓存/CORS 暴露头检查、`X-Payment-Required` 兼容头、对 facilitator `/verify` 的显式兼容探测。
 - **更完整的 v1 mock 流程**（v1 body + `X-Payment` 端到端）与可配置卖方 profile。
 - **性能与分发**：可选的 `bun build --compile` 单文件二进制发布流程；Docker 镜像（无外网依赖）。
 - **密码学模块外部审计**（或可选切换到官方/审计库的 signer 适配器）。
