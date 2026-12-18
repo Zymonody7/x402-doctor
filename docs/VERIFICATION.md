@@ -4,7 +4,7 @@
 
 ## 1. 开发与核对方式
 
-- 开发在本地完成：没有创建 GitHub 仓库、没有 push、没有向任何外部服务发布内容、没有使用真实资金。
+- 开发于 2026-12-16/17/18 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2 与 §2.3 记录的只读 HTTP/RPC 核验。
 - 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` 注入离线 fetch。
 - 对外网络访问只有两个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）与 `chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId` + `eth_call(..., "latest")`，不签名、不广播、不携带凭证；2026-12-18 记录于 §2.3）。
 - 事实核对来源分三类：

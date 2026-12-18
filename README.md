@@ -581,7 +581,7 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 
 ```yaml
 - uses: actions/checkout@v4     # 只有使用 ./ 本地 action 时需要
-- uses: OWNER/x402-doctor@v0.1.0  # 发布到你自己的仓库后替换 OWNER；本项目未创建/推送远端仓库
+- uses: Zymonody7/x402-doctor@v0.1.0  # 公开仓库：https://github.com/Zymonody7/x402-doctor
   id: doctor
   with:
     url: ${{ vars.X402_SELLER_URL }}
@@ -601,7 +601,7 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 - Action 在规则失败时以退出码 `1` 失败（阻断 CI），运行错误退出码 `2`；`outputs.exit-code` 与 `outputs.report` 可用于后续步骤。
 - `scripts/action-scan.sh` 可在本地直接运行（测试覆盖）：`ACTION_PATH=$PWD INPUT_URL=... INPUT_FORMAT=json GITHUB_OUTPUT=/tmp/out RUNNER_TEMP=/tmp bash scripts/action-scan.sh`。
 - 仓库内示例 workflow：`.github/workflows/x402-doctor.yml`。它在 push / PR 时运行 `bun test` 与示例 manifest 校验；在 `workflow_dispatch` 时对输入的 URL 运行本 Action 并上传报告。
-- **说明**：示例 workflow 没有在 GitHub 托管 runner 上实际执行过（本项目按要求只在本地开发，没有创建 GitHub 仓库或推送）；本地已用 `bash scripts/action-scan.sh` 对 mock 端点真实执行并断言退出码/报告（见 `tests/action.test.ts`）。
+- **说明**：仓库于 2026-12-18 发布到公开 GitHub 仓库 `Zymonody7/x402-doctor`；push 触发的 `tests` job 见 Actions 记录。手动 `workflow_dispatch` 的 `scan` job（使用 `./` 本地 Action 扫描真实 URL）尚未在托管 runner 上实际运行过；本地已用 `bash scripts/action-scan.sh` 对 mock 端点真实执行并断言退出码/报告（见 `tests/action.test.ts`）。
 - 安全提示：`generate-payment: true` 会向目标端点发送真实 HTTP 付费请求（携带测试签名的授权）；不要对真实生产卖方随意启用，除非你确认测试行为可接受。`payment` 输入应来自 secrets，不要硬编码。
 
 ---
