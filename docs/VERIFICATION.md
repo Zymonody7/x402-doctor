@@ -112,7 +112,7 @@ bun src/cli.ts chain-check --network mainnet
 **边界与说明：**
 
 - 本次只读核验覆盖：RPC 可达性、`eth_chainId`、token `name()` / `version()`（仅主网可读）/ `decimals()` / `symbol()` / `DOMAIN_SEPARATOR()` 与本地 EIP-712 实现的逐字节一致性。
-- 仍未验证：未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上实际可执行（需要签名/交易，本次明确不做），未做真实支付/结算，未使用 `kpass`，未在托管 runner 上运行 Action/workflow，密码学实现未做外部审计。
+- 仍未验证：未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上实际可执行（需要签名/交易，本次明确不做），未做真实支付/结算，未使用 `kpass`，未在托管 runner 上运行手动 `scan` workflow（push 触发的 `tests` job 已于 2026-12-18 在 GitHub 托管 runner 成功运行，run 50215111319），密码学实现未做外部审计。
 - 结果是 2026-12-18 对公共 RPC 的一次时间点观测（`latest`）；未独立验证 RPC 运营方或节点软件的可信度，也不保证未来状态不变。
 
 ## 3. 协议约定与依据等级
@@ -164,7 +164,7 @@ bun src/cli.ts chain-check --network mainnet
 - 2026-12-18 已通过 `chain-check` 对 `https://rpc-testnet.gokite.ai` 与 `https://rpc.gokite.ai` 做只读 RPC 核验（`eth_chainId`、`name()`、`version()`、`decimals()`、`symbol()`、`DOMAIN_SEPARATOR()`，见 §2.3）；**未**做任何写操作。测试网 `version()` 实测返回 `-32000 execution reverted`，仅 `DOMAIN_SEPARATOR()` 一致性间接确认其 EIP-712 `version = "1"`；未验证 token 合约源码、代理实现或升级状态，未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上可执行。
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
-- 未在 GitHub 托管 runner 上执行 `action.yml` 或示例 workflow（本地脚本逻辑已测，`oven-sh/setup-bun@v2`、`actions/checkout@v4`、`actions/upload-artifact@v4` 未在本地验证）。
+- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已于 2026-12-18 在托管 runner 上成功运行（run 50215111319：`bun test` 248 pass + `check-manifest` 通过），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
 - 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
 - 自定义密码学实现未做外部审计。

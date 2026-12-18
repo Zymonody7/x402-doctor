@@ -635,7 +635,7 @@ RPC 状态  : eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）
 - 远端卖方的上游日志是否泄漏凭证无法由黑盒 `scan` 观察；`X402-016` 覆盖客户端可见回显，`X402-015` 覆盖 challenge 中的敏感字段名，上游转发问题由本地 mock 上游和代码审查覆盖。
 - v1 短网络别名是本地可配置假设，不是官方确认；详见第 3 节与 `docs/VERIFICATION.md`。
 - 自定义实现的密码学代码没有经过第三方审计；仅用于测试/检查夹具，不应作为生产钱包/托管组件。
-- 默认公共 RPC 返回值的可信度未被独立验证（只依赖其 `eth_chainId` 与合约返回值）；`eth_call(..., "latest")` 是某一时间点的状态，真实观测仅覆盖 2026-12-18 一次。未在 GitHub 托管 runner 上执行 Action/workflow。
+- 默认公共 RPC 返回值的可信度未被独立验证（只依赖其 `eth_chainId` 与合约返回值）；`eth_call(..., "latest")` 是某一时间点的状态，真实观测仅覆盖 2026-12-18 一次。GitHub 托管 runner 上已运行 push 触发的 `tests` job（`bun test` + `check-manifest`，2026-12-18 run 50215111319 成功）；手动 `workflow_dispatch` 的 `scan` job 尚未在托管 runner 上执行。
 
 ### 其他限制
 
