@@ -32,6 +32,9 @@ function challengeResponse(challenge: unknown, bodyText = '', status = 402): Res
     status,
     headers: {
       'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE',
       'PAYMENT-REQUIRED': encodeChallenge(challenge),
     },
   });
@@ -71,7 +74,7 @@ describe('scanUrl report construction', () => {
         extra: { name: 'pieUSD', version: '1' },
       });
       expect(report.paidProbe).toBeNull();
-      expect(report.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
       expect(report.notEvaluated).toEqual([
         expect.objectContaining({ id: 'X402-016' }),
         expect.objectContaining({ id: 'X402-017' }),
@@ -85,12 +88,17 @@ describe('scanUrl report construction', () => {
     const fetchImpl: FetchLike = async () =>
       new Response(JSON.stringify(v1Challenge()), {
         status: 402,
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
       });
     const report = await scanUrl({ url: 'http://seller.invalid/v1/weather', fetchImpl });
     expect(report.response.paymentRequiredHeaderPresent).toBe(false);
     expect(report.challenge).toMatchObject({ source: 'body', x402Version: 1, optionCount: 1 });
-    expect(report.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+    expect(report.summary).toEqual({ pass: 16, warn: 0, fail: 0, total: 16, verdict: 'pass' });
+    expect(report.notEvaluated.map((entry) => entry.id)).toEqual([
+      'X402-016',
+      'X402-017',
+      'X402-019',
+    ]);
   });
 
   test('never sends a credential on the initial request and keeps credentials out of the report', async () => {
@@ -106,7 +114,7 @@ describe('scanUrl report construction', () => {
         generatePayment: true,
         fetchImpl: capturingFetch,
       });
-      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
       expect(requests).toHaveLength(2);
 
       const initialHeaders = requests[0].init.headers as Record<string, string>;
@@ -149,7 +157,7 @@ describe('scanUrl report construction', () => {
         url: mock.sellerUrl,
         paymentHeader: generated.base64,
       });
-      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
       expect(report.paidProbe).toMatchObject({
         mode: 'supplied-header',
         headerName: 'PAYMENT-SIGNATURE',
@@ -188,10 +196,11 @@ describe('scanUrl edge cases', () => {
     expect(report.findings.map((finding) => `${finding.id}:${finding.status}`)).toEqual([
       'X402-001:fail',
       'X402-002:pass',
+      'X402-018:warn',
     ]);
     expect(report.challenge.decodeErrors[0].code).toBe('BASE64_INVALID');
     expect(report.challenge.x402Version).toBeNull();
-    expect(report.summary.fail).toBe(1);
+    expect(report.summary).toMatchObject({ warn: 1, fail: 1 });
   });
 
   test('fails X402-016/017 in the report when the paid request itself errors', async () => {
@@ -218,8 +227,8 @@ describe('scanUrl edge cases', () => {
     const statuses = Object.fromEntries(report.findings.map((f) => [f.id, f.status]));
     expect(statuses['X402-016']).toBe('fail');
     expect(statuses['X402-017']).toBe('fail');
-    expect(report.summary).toMatchObject({ warn: 0, fail: 2, total: 17 });
-    expect(report.summary.pass).toBe(15);
+    expect(report.summary).toMatchObject({ warn: 0, fail: 2, total: 19 });
+    expect(report.summary.pass).toBe(17);
   });
 
   test('times out hanging responses with a structured FETCH_FAILED error', async () => {

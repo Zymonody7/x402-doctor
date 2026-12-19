@@ -79,7 +79,7 @@ describe('GitHub Action and workflow configuration', () => {
       const fileText = readFileSync(reportPath, 'utf8');
       expect(stdout).toBe(fileText);
       const report = JSON.parse(fileText);
-      expect(report.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
       const outputText = readFileSync(githubOutput, 'utf8');
       expect(outputText).toContain('exit-code=0');
       expect(outputText).toContain(`report-file=${reportPath}`);
@@ -116,7 +116,7 @@ describe('GitHub Action and workflow configuration', () => {
       ]);
       expect(exitCode).toBe(1);
       const report = JSON.parse(stdout);
-      expect(report.summary).toEqual({ pass: 16, warn: 0, fail: 1, total: 17, verdict: 'fail' });
+      expect(report.summary).toEqual({ pass: 18, warn: 0, fail: 1, total: 19, verdict: 'fail' });
       expect(report.findings.find((finding: any) => finding.id === 'X402-016').status).toBe('fail');
       expect(readFileSync(githubOutput, 'utf8')).toContain('exit-code=1');
     } finally {

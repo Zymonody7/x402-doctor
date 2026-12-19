@@ -4,6 +4,7 @@ import { domainSeparatorHex } from '../src/crypto/eip712.ts';
 import { parseHttpChallenge } from '../src/parser.ts';
 import { evaluateRules, summarizeFindings, type RuleFinding } from '../src/rules.ts';
 import {
+  cleanResponseHeaders,
   encodeChallenge,
   evaluateForTest,
   evaluateRaw,
@@ -20,10 +21,10 @@ import {
 } from './helpers.ts';
 
 describe('rule engine - baselines', () => {
-  test('a valid v2 header challenge passes all 15 unpaid rules', () => {
-    const result = evaluateForTest(v2Challenge());
-    expect(result.findings).toHaveLength(15);
-    expect(result.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+  test('a valid v2 header challenge passes all 17 unpaid rules with clean response headers', () => {
+    const result = evaluateForTest(v2Challenge(), { responseHeaders: cleanResponseHeaders() });
+    expect(result.findings).toHaveLength(17);
+    expect(result.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
     expect(result.byId.has('X402-016')).toBe(false);
     expect(result.byId.has('X402-017')).toBe(false);
     expect(result.findings.map((finding) => finding.id)).toEqual([
@@ -42,12 +43,17 @@ describe('rule engine - baselines', () => {
       'X402-013',
       'X402-014',
       'X402-015',
+      'X402-018',
+      'X402-019',
     ]);
   });
 
-  test('a valid v1 JSON-body challenge passes all 15 unpaid rules', () => {
-    const result = evaluateForTest(v1Challenge(), { via: 'body' });
-    expect(result.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+  test('a valid v1 JSON-body challenge passes all 17 unpaid rules with clean response headers', () => {
+    const result = evaluateForTest(v1Challenge(), {
+      via: 'body',
+      responseHeaders: cleanResponseHeaders(),
+    });
+    expect(result.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
     expect(result.byId.get('X402-004')?.evidence.version).toBe(1);
     expect(result.byId.get('X402-005')?.evidence.options).toEqual([
       expect.objectContaining({ via: 'v1-alias', resolvedNetwork: 'eip155:2368' }),
@@ -600,9 +606,12 @@ describe('rules X402-016 and X402-017 paid probes', () => {
     expect(withoutProbe.byId.has('X402-016')).toBe(false);
     expect(withoutProbe.byId.has('X402-017')).toBe(false);
 
-    const withProbe = evaluateForTest(v2Challenge(), { paidProbe: validPaidProbe() });
-    expect(withProbe.findings).toHaveLength(17);
-    expect(withProbe.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+    const withProbe = evaluateForTest(v2Challenge(), {
+      paidProbe: validPaidProbe(),
+      responseHeaders: cleanResponseHeaders(),
+    });
+    expect(withProbe.findings).toHaveLength(19);
+    expect(withProbe.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
     expect(withProbe.byId.get('X402-016')!.evidence).toMatchObject({
       echoDetected: false,
       echoLocations: [],

@@ -4,6 +4,7 @@ import {
   evaluateRules,
   summarizeFindings,
   type PaidProbeObservation,
+  type ResponseHeaderHygiene,
   type RuleFinding,
   type RuleSummary,
 } from '../src/rules.ts';
@@ -73,6 +74,19 @@ export interface ParseTestOptions {
   status?: number;
   config?: DoctorConfig;
   paidProbe?: PaidProbeObservation | null;
+  responseHeaders?: ResponseHeaderHygiene | null;
+}
+
+/** Fully clean header hygiene for X402-018/019 (no-store + ACAO + explicit expose). */
+export function cleanResponseHeaders(
+  overrides: Partial<ResponseHeaderHygiene> = {},
+): ResponseHeaderHygiene {
+  return {
+    cacheControl: 'no-store',
+    accessControlAllowOrigin: '*',
+    accessControlExposeHeaders: 'PAYMENT-REQUIRED, PAYMENT-RESPONSE',
+    ...overrides,
+  };
 }
 
 export function parseForTest(
@@ -100,6 +114,7 @@ export function evaluateForTest(
     challengeParse,
     config: options.config ?? DEFAULT_CONFIG,
     paidProbe: options.paidProbe ?? null,
+    responseHeaders: options.responseHeaders ?? null,
   });
   return {
     findings,
@@ -110,13 +125,19 @@ export function evaluateForTest(
 
 export function evaluateRaw(
   challengeParse: HttpChallengeParseResult,
-  options: { status?: number; config?: DoctorConfig; paidProbe?: PaidProbeObservation | null } = {},
+  options: {
+    status?: number;
+    config?: DoctorConfig;
+    paidProbe?: PaidProbeObservation | null;
+    responseHeaders?: ResponseHeaderHygiene | null;
+  } = {},
 ): { findings: RuleFinding[]; byId: Map<string, RuleFinding>; summary: RuleSummary } {
   const findings = evaluateRules({
     status: options.status ?? 402,
     challengeParse,
     config: options.config ?? DEFAULT_CONFIG,
     paidProbe: options.paidProbe ?? null,
+    responseHeaders: options.responseHeaders ?? null,
   });
   return {
     findings,

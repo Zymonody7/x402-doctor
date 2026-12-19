@@ -1,10 +1,10 @@
 /**
  * SARIF 2.1.0 output for GitHub code scanning / SARIF viewers.
  *
- * Rules map 1:1 from the stable `X402-001`..`X402-017` catalog for findings
+ * Rules map 1:1 from the stable `X402-001`..`X402-019` catalog for findings
  * that actually appear in a report (fail -> "error", warn -> "warning"; passes
  * are never emitted). Per-endpoint request failures in `scan-manifest` use the
- * synthetic rule id `X402-NET` (not part of the 17 protocol rules; documented
+ * synthetic rule id `X402-NET` (not part of the 19 protocol rules; documented
  * as an operational result).
  *
  * Locations point at the manifest file (for `scan-manifest`, line 1) or the

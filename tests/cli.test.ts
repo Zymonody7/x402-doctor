@@ -84,11 +84,11 @@ describe('CLI metadata and usage', () => {
     }
   });
 
-  test('rules --format json lists all 17 stable rule ids', async () => {
+  test('rules --format json lists all 19 stable rule ids', async () => {
     const result = await runCli(['rules', '--format', 'json']);
     expect(result.exitCode).toBe(0);
     const parsed = firstJson(result.stdout);
-    expect(parsed.rules).toHaveLength(17);
+    expect(parsed.rules).toHaveLength(19);
     const ids: string[] = parsed.rules.map((rule: { id: string }) => rule.id);
     expect(ids).toEqual([
       'X402-001',
@@ -108,24 +108,28 @@ describe('CLI metadata and usage', () => {
       'X402-015',
       'X402-016',
       'X402-017',
+      'X402-018',
+      'X402-019',
     ]);
-    expect(new Set(ids).size).toBe(17);
+    expect(new Set(ids).size).toBe(19);
     const human = await runCli(['rules']);
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toContain('stable rule catalog (17 rules)');
+    expect(human.stdout).toContain('stable rule catalog (19 rules)');
   });
 });
 
 describe('CLI scan', () => {
-  test('clean seller JSON scan exits 0 with 15 pass and no paid probe', async () => {
+  test('clean seller JSON scan exits 0 with 17 pass and no paid probe', async () => {
     await withMock(async (mock) => {
       const result = await runCli(['scan', mock.sellerUrl, '--format', 'json']);
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toBe('');
       const report = firstJson(result.stdout);
-      expect(report.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
       expect(report.paidProbe).toBeNull();
       expect(report.target.url).toBe(mock.sellerUrl);
+      expect(report.findings.find((finding: any) => finding.id === 'X402-018').status).toBe('pass');
+      expect(report.findings.find((finding: any) => finding.id === 'X402-019').status).toBe('pass');
     });
   });
 
@@ -135,8 +139,10 @@ describe('CLI scan', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('x402-doctor v0.1.0 — x402 Kite 卖方一致性报告');
       expect(result.stdout).toContain(`目标      : GET ${mock.sellerUrl}`);
-      expect(result.stdout).toContain('结论      : PASS — 15 pass / 0 warn / 0 fail');
+      expect(result.stdout).toContain('结论      : PASS — 17 pass / 0 warn / 0 fail');
       expect(result.stdout).toContain('[PASS] X402-001');
+      expect(result.stdout).toContain('[PASS] X402-018');
+      expect(result.stdout).toContain('[PASS] X402-019');
       expect(result.stdout).toContain('证据:');
       expect(result.stdout).toContain('仅离线协议/结构检查；不广播交易，也不证明链上结算。');
       expect(result.stdout).toContain('未评估    : X402-016');
@@ -154,7 +160,7 @@ describe('CLI scan', () => {
       ]);
       expect(result.exitCode).toBe(0);
       const report = firstJson(result.stdout);
-      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
       expect(report.scope).toEqual({
         offlineChecksOnly: true,
         onChainSettlementVerified: false,
@@ -172,7 +178,7 @@ describe('CLI scan', () => {
     await withMock(async (mock) => {
       const human = await runCli(['scan', mock.leakyUrl, '--generate-payment']);
       expect(human.exitCode).toBe(1);
-      expect(human.stdout).toContain('结论      : FAIL — 16 pass / 0 warn / 1 fail');
+      expect(human.stdout).toContain('结论      : FAIL — 18 pass / 0 warn / 1 fail');
       expect(human.stdout).toContain('[FAIL] X402-016');
       expect(human.stdout).toContain('凭证回显: 检测到（body）');
       expect(human.stdout).toContain('PAYMENT-RESPONSE 标有 mock/simulated');
@@ -189,7 +195,7 @@ describe('CLI scan', () => {
     await withMock(async (mock) => {
       const result = await runCli(['scan', mock.brokenUrl]);
       expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('结论      : FAIL — 7 pass / 1 warn / 7 fail');
+      expect(result.stdout).toContain('结论      : FAIL — 8 pass / 1 warn / 7 fail');
       expect(result.stdout).toContain('[FAIL] X402-004');
       expect(result.stdout).toContain('[WARN] X402-011');
     });
@@ -213,7 +219,7 @@ describe('CLI scan', () => {
       ]);
       expect(result.exitCode).toBe(0);
       const report = firstJson(result.stdout);
-      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
       expect(report.paidProbe.mode).toBe('supplied-header');
     });
   });
@@ -233,6 +239,7 @@ describe('CLI scan', () => {
           status: 402,
           headers: {
             'content-type': 'application/json',
+            'cache-control': 'no-store',
             'PAYMENT-REQUIRED': encodeChallenge(warnChallenge),
           },
         });
@@ -243,7 +250,7 @@ describe('CLI scan', () => {
       const normal = await runCli(['scan', url, '--format', 'json']);
       expect(normal.exitCode).toBe(0);
       const report = firstJson(normal.stdout);
-      expect(report.summary).toEqual({ pass: 14, warn: 1, fail: 0, total: 15, verdict: 'warn' });
+      expect(report.summary).toEqual({ pass: 15, warn: 1, fail: 0, total: 16, verdict: 'warn' });
 
       const strict = await runCli(['scan', url, '--format', 'json', '--fail-on-warn']);
       expect(strict.exitCode).toBe(1);
@@ -251,6 +258,21 @@ describe('CLI scan', () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test('sloppy mock seller: header hygiene warns exit 0 normally and 1 with --fail-on-warn', async () => {
+    await withMock(async (mock) => {
+      const normal = await runCli(['scan', mock.sloppyUrl, '--format', 'json']);
+      expect(normal.exitCode).toBe(0);
+      const report = firstJson(normal.stdout);
+      expect(report.summary).toEqual({ pass: 15, warn: 2, fail: 0, total: 17, verdict: 'warn' });
+      expect(report.findings.find((finding: any) => finding.id === 'X402-018').status).toBe('warn');
+      expect(report.findings.find((finding: any) => finding.id === 'X402-019').status).toBe('warn');
+
+      const strict = await runCli(['scan', mock.sloppyUrl, '--format', 'json', '--fail-on-warn']);
+      expect(strict.exitCode).toBe(1);
+      expect(firstJson(strict.stdout).summary.verdict).toBe('warn');
+    });
   });
 });
 

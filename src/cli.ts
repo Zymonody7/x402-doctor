@@ -124,9 +124,11 @@ SCOPE
 const SCAN_HELP = `x402-doctor scan <url> [options]
 
 Fetches the URL once without a credential (expects HTTP 402 + challenge),
-runs the stable rule set X402-001..X402-017, and optionally replays a paid
+runs the stable rule set X402-001..X402-019, and optionally replays a paid
 request for X402-016 (no credential echo) and X402-017 (HTTP 200 +
-structurally valid PAYMENT-RESPONSE).
+structurally valid PAYMENT-RESPONSE). X402-018 / X402-019 are warn-only
+header hygiene checks evaluated from the initial 402 response headers
+(Cache-Control; and Access-Control-Expose-Headers when ACAO is present).
 
   --format human|json|sarif
   --timeout <ms>
@@ -177,6 +179,7 @@ Starts one localhost HTTP server exposing:
   /supported, /verify, /settle      (also /v2/*) mock facilitator
   /v1/weather                       compliant seller + clean upstream forwarding
   /v1/leaky                         compliant seller that leaks credentials (demo bug)
+  /v1/sloppy                        compliant challenge with poor 402 header hygiene (warn only)
   /v1/broken                        deliberately non-compliant 402 challenge
   /__mock/upstream                  synthetic upstream (no real weather API)
   /__mock/observations              sanitized request/call observations
@@ -680,6 +683,7 @@ async function runMock(args: string[]): Promise<number> {
     `Facilitator     : ${mock.facilitatorUrl}  (/supported, /verify, /settle; also at root)`,
     `Seller (clean)  : ${mock.sellerUrl}`,
     `Seller (leaky)  : ${mock.leakyUrl}  (demo bug: forwards + echoes credentials)`,
+    `Seller (sloppy) : ${mock.sloppyUrl}  (poor 402 header hygiene: warn only)`,
     `Seller (broken) : ${mock.brokenUrl}  (deliberately non-compliant 402 challenge)`,
     `Mock upstream   : ${mock.upstreamUrl}`,
     `Observations    : ${mock.observationsUrl}  (POST /__mock/reset clears state)`,

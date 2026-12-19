@@ -154,6 +154,9 @@ describe('mock seller fixture', () => {
     await withMock({}, async (mock) => {
       const response = await fetch(mock.sellerUrl);
       expect(response.status).toBe(402);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('access-control-allow-origin')).toBe('*');
+      expect(response.headers.get('access-control-expose-headers')).toContain('PAYMENT-REQUIRED');
       const header = response.headers.get('payment-required');
       expect(header).not.toBeNull();
       const body = await response.json();
@@ -173,8 +176,10 @@ describe('mock seller fixture', () => {
       expect(mock.state.facilitatorCalls).toHaveLength(0);
 
       const report = await scanUrl({ url: mock.sellerUrl });
-      expect(report.summary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
       expect(report.paidProbe).toBeNull();
+      expect(report.findings.find((finding) => finding.id === 'X402-018')?.status).toBe('pass');
+      expect(report.findings.find((finding) => finding.id === 'X402-019')?.status).toBe('pass');
       expect(report.scope).toEqual({
         offlineChecksOnly: true,
         onChainSettlementVerified: false,
@@ -197,7 +202,7 @@ describe('mock seller fixture', () => {
   test('clean seller completes generate-payment scan: verify -> upstream -> settle -> 200 + PAYMENT-RESPONSE', async () => {
     await withMock({}, async (mock) => {
       const report = await scanUrl({ url: mock.sellerUrl, generatePayment: true });
-      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
       expect(report.paidProbe).toMatchObject({
         attempted: true,
         mode: 'offline-generated-test-payment',
@@ -242,7 +247,7 @@ describe('mock seller fixture', () => {
   test('leaky seller: upstream sees the credential and X402-016 catches the echoed signature', async () => {
     await withMock({}, async (mock) => {
       const report = await scanUrl({ url: mock.leakyUrl, generatePayment: true });
-      expect(report.summary).toEqual({ pass: 16, warn: 0, fail: 1, total: 17, verdict: 'fail' });
+      expect(report.summary).toEqual({ pass: 18, warn: 0, fail: 1, total: 19, verdict: 'fail' });
       const leak = report.findings.find((finding) => finding.id === 'X402-016')!;
       expect(leak.status).toBe('fail');
       expect(leak.evidence).toMatchObject({
@@ -410,7 +415,7 @@ describe('mock seller fixture', () => {
       });
 
       const report = await scanUrl({ url: mock.brokenUrl });
-      expect(report.summary).toEqual({ pass: 7, warn: 1, fail: 7, total: 15, verdict: 'fail' });
+      expect(report.summary).toEqual({ pass: 8, warn: 1, fail: 7, total: 16, verdict: 'fail' });
       const statuses = Object.fromEntries(report.findings.map((finding) => [finding.id, finding.status]));
       expect(statuses).toEqual({
         'X402-001': 'pass',
@@ -428,8 +433,40 @@ describe('mock seller fixture', () => {
         'X402-013': 'pass',
         'X402-014': 'pass',
         'X402-015': 'pass',
+        'X402-018': 'pass',
       });
+      expect(report.notEvaluated.map((entry) => entry.id)).toContain('X402-019');
       expect(report.paidProbe).toBeNull();
+    });
+  });
+
+  test('sloppy seller serves a compliant challenge with warning-only header hygiene issues', async () => {
+    await withMock({}, async (mock) => {
+      const raw = await fetch(mock.sloppyUrl);
+      expect(raw.status).toBe(402);
+      expect(raw.headers.get('cache-control')).toBe('public, max-age=60');
+      expect(raw.headers.get('access-control-allow-origin')).toBe('*');
+      expect(raw.headers.get('access-control-expose-headers')).toBeNull();
+      expect(raw.headers.get('payment-required')).not.toBeNull();
+
+      const report = await scanUrl({ url: mock.sloppyUrl });
+      expect(report.summary).toEqual({ pass: 15, warn: 2, fail: 0, total: 17, verdict: 'warn' });
+      const statuses = Object.fromEntries(report.findings.map((finding) => [finding.id, finding.status]));
+      expect(statuses['X402-001']).toBe('pass');
+      expect(statuses['X402-018']).toBe('warn');
+      expect(statuses['X402-019']).toBe('warn');
+      expect(Object.values(statuses)).not.toContain('fail');
+      expect(report.findings.find((finding) => finding.id === 'X402-018')?.evidence).toMatchObject({
+        cacheControl: 'public, max-age=60',
+        reason: 'PUBLIC_CACHEABLE',
+        hasPublic: true,
+      });
+      expect(report.findings.find((finding) => finding.id === 'X402-019')?.evidence).toMatchObject({
+        accessControlAllowOrigin: '*',
+        accessControlExposeHeaders: null,
+        reason: 'MISSING_EXPOSE_HEADERS',
+      });
+      expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-016', 'X402-017']);
     });
   });
 
@@ -464,7 +501,7 @@ describe('mock seller fixture', () => {
       expect(mock.network).toBe('eip155:2366');
       expect(mock.amount).toBe('1000');
       const report = await scanUrl({ url: mock.sellerUrl, generatePayment: true });
-      expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
       expect(report.challenge.options[0]).toMatchObject({
         network: 'eip155:2366',
         asset: USDCE,

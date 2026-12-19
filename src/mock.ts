@@ -10,6 +10,7 @@ import { encodeBase64Utf8 } from './util/base64.ts';
  *   - facilitator: /supported, /verify, /settle (also under /v2/*)
  *   - clean seller:   /v1/weather  (strips credentials before mock upstream)
  *   - leaky seller:   /v1/leaky    (deliberately forwards/echoes credentials)
+ *   - sloppy seller:  /v1/sloppy   (compliant challenge, poor 402 header hygiene)
  *   - broken seller:  /v1/broken   (deliberately non-compliant challenge)
  *   - mock upstream:  /__mock/upstream
  *   - observations:   /__mock/observations, POST /__mock/reset
@@ -70,6 +71,7 @@ export interface MockServer {
   facilitatorUrl: string;
   sellerUrl: string;
   leakyUrl: string;
+  sloppyUrl: string;
   brokenUrl: string;
   upstreamUrl: string;
   observationsUrl: string;
@@ -206,14 +208,39 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     };
   };
 
+  // Clean / leaky 402 responses expose the challenge to browsers and forbid
+  // shared caching (X402-018 / X402-019 pass). The sloppy seller deliberately
+  // omits Expose-Headers and sends a shared-cacheable Cache-Control (warn only).
+  const COMPLIANT_HEADERS: Record<string, string | null> = {
+    'cache-control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE',
+  };
+  const SLOPPY_HEADERS: Record<string, string | null> = {
+    'cache-control': 'public, max-age=60',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': null,
+  };
+
   const challengeResponse = (
     variant: MockChallengeVariant,
     errorBody: Record<string, unknown> = { error: 'payment_required' },
+    headerOverrides: Record<string, string | null> = {},
   ): Response => {
     const headerValue = encodeBase64Utf8(JSON.stringify(buildChallenge(variant)));
-    return jsonResponse({ ...errorBody, mock: true }, 402, {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
       'PAYMENT-REQUIRED': headerValue,
-    });
+    };
+    for (const [name, value] of Object.entries(headerOverrides)) {
+      if (value === null) {
+        delete headers[name.toLowerCase()];
+      } else {
+        headers[name] = value;
+      }
+    }
+    return new Response(JSON.stringify({ ...errorBody, mock: true }), { status: 402, headers });
   };
 
   const acceptedMatchesOffered = (accepted: unknown): boolean => {
@@ -440,6 +467,9 @@ export function startMockServer(options: MockOptions = {}): MockServer {
   const handleSeller = async (request: Request, url: URL): Promise<Response> => {
     const isBroken = url.pathname === '/v1/broken';
     const isLeaky = url.pathname === '/v1/leaky';
+    const isSloppy = url.pathname === '/v1/sloppy';
+    const compliantChallenge = (errorBody: Record<string, unknown>): Response =>
+      challengeResponse('compliant', errorBody, isSloppy ? SLOPPY_HEADERS : COMPLIANT_HEADERS);
     const credentialHeader =
       request.headers.get('payment-signature') ?? request.headers.get('x-payment');
 
@@ -457,19 +487,19 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       });
     }
     if (credentialHeader === null || credentialHeader.trim() === '') {
-      return challengeResponse('compliant', { error: 'payment_required' });
+      return compliantChallenge({ error: 'payment_required' });
     }
 
     const decoded = decodePaymentPayload(credentialHeader);
     if (!decoded.ok) {
-      return challengeResponse('compliant', {
+      return compliantChallenge({
         error: 'invalid_payment_payload',
         reason: decoded.code,
       });
     }
     const requirement = offeredRequirement();
     if (!acceptedMatchesOffered(decoded.payload.accepted)) {
-      return challengeResponse('compliant', { error: 'payment_requirements_mismatch' });
+      return compliantChallenge({ error: 'payment_requirements_mismatch' });
     }
 
     let verifyJson: unknown;
@@ -492,7 +522,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     }
     const verifyObject = isPlainObject(verifyJson) ? verifyJson : {};
     if (verifyObject.isValid !== true) {
-      return challengeResponse('compliant', {
+      return compliantChallenge({
         error: 'payment_rejected',
         reason:
           typeof verifyObject.invalidReason === 'string'
@@ -579,7 +609,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
         const path = url.pathname;
 
         if (path === '/' && request.method === 'GET') {
-          return jsonResponse({ mock: true, ...publicUrls(), endpoints: { seller: '/v1/weather', leaky: '/v1/leaky', broken: '/v1/broken', health: '/healthz', observations: '/__mock/observations', reset: 'POST /__mock/reset', facilitator: ['/supported', '/verify', '/settle', '/v2/supported', '/v2/verify', '/v2/settle'] } });
+          return jsonResponse({ mock: true, ...publicUrls(), endpoints: { seller: '/v1/weather', leaky: '/v1/leaky', sloppy: '/v1/sloppy', broken: '/v1/broken', health: '/healthz', observations: '/__mock/observations', reset: 'POST /__mock/reset', facilitator: ['/supported', '/verify', '/settle', '/v2/supported', '/v2/verify', '/v2/settle'] } });
         }
         if (path === '/healthz') return jsonResponse({ status: 'ok', mock: true });
         if (path === '/__mock/observations' && request.method === 'GET') {
@@ -600,7 +630,12 @@ export function startMockServer(options: MockOptions = {}): MockServer {
           return await handleFacilitator(request, facilitatorPath);
         }
 
-        if (path === '/v1/weather' || path === '/v1/leaky' || path === '/v1/broken') {
+        if (
+          path === '/v1/weather' ||
+          path === '/v1/leaky' ||
+          path === '/v1/sloppy' ||
+          path === '/v1/broken'
+        ) {
           return await handleSeller(request, url);
         }
 
@@ -628,6 +663,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     facilitatorUrl: string;
     sellerUrl: string;
     leakyUrl: string;
+    sloppyUrl: string;
     brokenUrl: string;
     upstreamUrl: string;
     observationsUrl: string;
@@ -637,6 +673,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       facilitatorUrl: `${baseUrl}/v2`,
       sellerUrl: `${baseUrl}/v1/weather`,
       leakyUrl: `${baseUrl}/v1/leaky`,
+      sloppyUrl: `${baseUrl}/v1/sloppy`,
       brokenUrl: `${baseUrl}/v1/broken`,
       upstreamUrl: `${baseUrl}/__mock/upstream`,
       observationsUrl: `${baseUrl}/__mock/observations`,

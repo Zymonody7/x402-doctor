@@ -45,6 +45,9 @@ function challengeResponse(challenge: unknown, status = 402): Response {
     status,
     headers: {
       'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE',
       'PAYMENT-REQUIRED': encodeChallenge(challenge),
     },
   });
@@ -537,18 +540,18 @@ describe('scanManifest report construction', () => {
           status: 'scanned',
           skipReason: null,
           httpStatus: 402,
-          scanSummary: { pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' },
+          scanSummary: { pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' },
           error: null,
           scanReport: null,
         });
-        expect(ep.findings).toHaveLength(15);
+        expect(ep.findings).toHaveLength(17);
         expect(ep.findings.find((finding) => finding.id === 'X402-001')?.status).toBe('pass');
         expect(report.summary).toEqual({
           endpointsTotal: 1,
           scanned: 1,
           skipped: 0,
           error: 0,
-          pass: 15,
+          pass: 17,
           warn: 0,
           fail: 0,
           verdict: 'pass',
@@ -603,7 +606,7 @@ describe('scanManifest report construction', () => {
           'error',
         ]);
         const [clean, broken, skipped, warn, slow] = report.endpoints;
-        expect(clean.scanSummary).toEqual({ pass: 15, warn: 0, fail: 0, total: 15, verdict: 'pass' });
+        expect(clean.scanSummary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
         expect(broken.scanSummary).toEqual({ pass: 0, warn: 0, fail: 3, total: 3, verdict: 'fail' });
         expect(broken.httpStatus).toBe(200);
         expect(skipped.url).toBeNull();
@@ -612,7 +615,7 @@ describe('scanManifest report construction', () => {
           placeholders: ['{id}'],
         });
         expect(skipped.findings).toEqual([]);
-        expect(warn.scanSummary).toEqual({ pass: 14, warn: 1, fail: 0, total: 15, verdict: 'warn' });
+        expect(warn.scanSummary).toEqual({ pass: 16, warn: 1, fail: 0, total: 17, verdict: 'warn' });
         expect(slow.url).toBe(`${server.baseUrl}/v1/slow`);
         expect(slow.httpStatus).toBeNull();
         expect(slow.findings).toEqual([]);
@@ -624,7 +627,7 @@ describe('scanManifest report construction', () => {
           scanned: 3,
           skipped: 1,
           error: 1,
-          pass: 29,
+          pass: 33,
           warn: 1,
           fail: 3,
           verdict: 'fail',
@@ -765,7 +768,7 @@ describe('scanManifest report construction', () => {
         });
         expect(report.endpoints[0].status).toBe('error');
         expect(report.endpoints[1].status).toBe('scanned');
-        expect(report.endpoints[1].scanSummary?.pass).toBe(15);
+        expect(report.endpoints[1].scanSummary?.pass).toBe(17);
         expect(report.summary.verdict).toBe('fail');
         expect(report.summary.error).toBe(1);
       });
@@ -792,7 +795,7 @@ describe('scanManifest report construction', () => {
         expect(full.endpoints[0].scanReport).not.toBeNull();
         expect(full.endpoints[0].scanReport?.reportVersion).toBe(1);
         expect(full.endpoints[0].scanReport?.target.url).toBe(`${server.baseUrl}/v1/clean`);
-        expect(full.endpoints[0].scanReport?.summary.pass).toBe(15);
+        expect(full.endpoints[0].scanReport?.summary.pass).toBe(17);
       });
     } finally {
       server.stop();
@@ -963,8 +966,8 @@ describe('manifest scan formatters', () => {
         expect(text).toContain(`Manifest  : ${file} · mock-weather · testnet · eip155:2368`);
         expect(text).toContain(`Base URL  : ${server.baseUrl}`);
         expect(text).toContain('由 --base-url 覆盖 manifest.base_url');
-        expect(text).toContain('结论      : FAIL — 2 scanned / 1 skipped / 1 error · 15 pass / 0 warn / 3 fail');
-        expect(text).toContain(`[1] GET ${server.baseUrl}/v1/clean → HTTP 402 · PASS (15 pass / 0 warn / 0 fail)`);
+        expect(text).toContain('结论      : FAIL — 2 scanned / 1 skipped / 1 error · 17 pass / 0 warn / 3 fail');
+        expect(text).toContain(`[1] GET ${server.baseUrl}/v1/clean → HTTP 402 · PASS (17 pass / 0 warn / 0 fail)`);
         expect(text).toContain(`[2] GET ${server.baseUrl}/v1/broken → HTTP 200 · FAIL (0 pass / 0 warn / 3 fail)`);
         expect(text).toContain('      [FAIL] X402-001');
         expect(text).toContain('[3] GET /v1/users/{id} → SKIPPED (UNRESOLVED_PATH_PLACEHOLDER:');
@@ -1048,7 +1051,7 @@ describe('SARIF 2.1.0 generation', () => {
           'error',
           'error',
         ]);
-        // No pass results are emitted (clean endpoint has 15 passes).
+        // No pass results are emitted (clean endpoint has 17 passes).
         expect(run.results.some((result) => result.properties.status === 'pass')).toBe(false);
 
         // Rules: only rules that appear, in canonical RULE_DEFINITIONS order, plus X402-NET last.
@@ -1221,8 +1224,8 @@ describe('CLI scan-manifest', () => {
         expect(result.exitCode).toBe(0);
         expect(result.stderr).toBe('');
         expect(result.stdout).toContain('x402-doctor v0.1.0 — service.yaml 批量端点扫描');
-        expect(result.stdout).toContain('结论      : PASS — 1 scanned / 0 skipped / 0 error · 15 pass / 0 warn / 0 fail');
-        expect(result.stdout).toContain(`[1] GET ${server.baseUrl}/v1/clean → HTTP 402 · PASS (15 pass / 0 warn / 0 fail)`);
+        expect(result.stdout).toContain('结论      : PASS — 1 scanned / 0 skipped / 0 error · 17 pass / 0 warn / 0 fail');
+        expect(result.stdout).toContain(`[1] GET ${server.baseUrl}/v1/clean → HTTP 402 · PASS (17 pass / 0 warn / 0 fail)`);
         expect(result.stdout).toContain('未支付 HTTP 请求（不带支付凭证）');
         expect(server.requests).toHaveLength(1);
         assertNoPaymentHeaders(server.requests[0]);
@@ -1262,17 +1265,17 @@ describe('CLI scan-manifest', () => {
           scanned: 2,
           skipped: 0,
           error: 0,
-          pass: 29,
+          pass: 33,
           warn: 1,
           fail: 0,
           verdict: 'warn',
         });
         expect(warnReport.endpoints.map((ep: any) => ep.status)).toEqual(['scanned', 'scanned']);
         expect(warnReport.endpoints[1].scanSummary).toEqual({
-          pass: 14,
+          pass: 16,
           warn: 1,
           fail: 0,
-          total: 15,
+          total: 17,
           verdict: 'warn',
         });
 
@@ -1317,7 +1320,7 @@ describe('CLI scan-manifest', () => {
           scanned: 2,
           skipped: 1,
           error: 1,
-          pass: 15,
+          pass: 17,
           warn: 0,
           fail: 3,
           verdict: 'fail',
@@ -1347,7 +1350,7 @@ describe('CLI scan-manifest', () => {
         ]);
         const full = parseJson(fullRun.stdout);
         expect(full.options.includeReports).toBe(true);
-        expect(full.endpoints[0].scanReport.summary.pass).toBe(15);
+        expect(full.endpoints[0].scanReport.summary.pass).toBe(17);
         expect(full.endpoints[1].scanReport).toBeNull();
         expect(full.endpoints[2].scanReport).toBeNull();
       });

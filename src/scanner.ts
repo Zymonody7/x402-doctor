@@ -12,6 +12,7 @@ import {
   evaluateRules,
   summarizeFindings,
   type PaidProbeObservation,
+  type ResponseHeaderHygiene,
   type RuleFinding,
   type RuleSummary,
 } from './rules.ts';
@@ -266,9 +267,21 @@ function decodePaymentResponseHeader(headerValue: string | null): {
 function notEvaluatedReason(
   definition: (typeof RULE_DEFINITIONS)[number],
   challengeParse: HttpChallengeParseResult,
+  status: number,
+  responseHeaders: ResponseHeaderHygiene | null | undefined,
 ): string {
   if (definition.when === 'paid-probe') {
     return '需要支付回放（--payment 或 --generate-payment）';
+  }
+  if (definition.id === 'X402-018') {
+    if (!responseHeaders) return '未能读取初始响应头';
+    if (status !== 402) return `初始响应状态为 HTTP ${status}，不是 402`;
+    return '未能评估 402 响应的 Cache-Control';
+  }
+  if (definition.id === 'X402-019') {
+    if (!responseHeaders) return '未能读取初始响应头';
+    if (status !== 402) return `初始响应状态为 HTTP ${status}，不是 402`;
+    return '402 响应未包含 Access-Control-Allow-Origin（不适用浏览器跨域头暴露检查）';
   }
   if (!challengeParse.primary) {
     return '未获得可解析的 402 challenge';
@@ -475,18 +488,27 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
     }
   }
 
+  // Only the three non-sensitive headers needed by X402-018/019 ever leave
+  // the fetch layer; Set-Cookie and other headers are deliberately ignored.
+  const responseHeaders: ResponseHeaderHygiene = {
+    cacheControl: initialResponse.headers.get('cache-control'),
+    accessControlAllowOrigin: initialResponse.headers.get('access-control-allow-origin'),
+    accessControlExposeHeaders: initialResponse.headers.get('access-control-expose-headers'),
+  };
+
   const findings = evaluateRules({
     status: initialResponse.status,
     challengeParse,
     config,
     paidProbe,
+    responseHeaders,
   });
   const summary = summarizeFindings(findings);
   const evaluatedIds = new Set(findings.map((finding) => finding.id));
   const notEvaluated = RULE_DEFINITIONS.filter((definition) => !evaluatedIds.has(definition.id)).map(
     (definition) => ({
       id: definition.id,
-      reason: notEvaluatedReason(definition, challengeParse),
+      reason: notEvaluatedReason(definition, challengeParse, initialResponse.status, responseHeaders),
     }),
   );
 
