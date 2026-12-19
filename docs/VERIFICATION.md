@@ -1,6 +1,6 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-19（新增 `scan-manifest` 批量扫描与 `--format sarif`（SARIF 2.1.0）的离线测试与本地 mock 演示记录，见 §2.4；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-19（新增 `scan-manifest` 批量扫描与 `--format sarif`（SARIF 2.1.0）的离线测试与本地 mock 演示记录，见 §2.4；新增 warn-only 的 402 响应头卫生规则 `X402-018/019` 的离线/mock 验证记录，见 §2.5；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
 
 ## 1. 开发与核对方式
 
@@ -64,8 +64,8 @@
 - 启动环境：`PAY_TO=0xf3717C91c424BbCF7AE96E0A105253E985c616de`（测试地址，无私钥资金），`UPSTREAM_URL=https://api.open-meteo.com`，`PRICE_USD=0.001/0.002`，`PORT=18080/18081`，分别以 `KITE_NETWORK=testnet` 与 `KITE_NETWORK=mainnet` 启动。模板启动日志确认 `network eip155:2368` / `eip155:2366`。
 - 未支付 `GET /v1/forecast?...` 真实返回 `HTTP 402 Payment Required`，带官方 SDK 生成的 `PAYMENT-REQUIRED`（base64 JSON）响应头；body 为 `{}`。
 - 对该响应执行 `bun src/cli.ts scan <url>`（未携带任何支付凭证）：
-  - testnet：`x402Version: 2`，option `{scheme: "exact", network: "eip155:2368", amount: "1000000000000000", asset: "0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, extra: {name: "pieUSD", version: "1"}}` → **15 pass / 0 warn / 0 fail**（退出码 0）。
-  - mainnet：`x402Version: 2`，option `{scheme: "exact", network: "eip155:2366", amount: "2000", asset: "0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, extra: {name: "Bridged USDC (Kite AI)", version: "2"}}` → **15 pass / 0 warn / 0 fail**（退出码 0）。
+  - testnet：`x402Version: 2`，option `{scheme: "exact", network: "eip155:2368", amount: "1000000000000000", asset: "0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, extra: {name: "pieUSD", version: "1"}}` → **15 pass / 0 warn / 0 fail**（退出码 0；当时规则集为 15 条未支付规则，现为 19 条且新增的 `X402-018/019` 为 warn-only 头部卫生建议，未对官方模板重新运行/回测）。
+  - mainnet：`x402Version: 2`，option `{scheme: "exact", network: "eip155:2366", amount: "2000", asset: "0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, extra: {name: "Bridged USDC (Kite AI)", version: "2"}}` → **15 pass / 0 warn / 0 fail**（退出码 0；同上，未回测 `X402-018/019`）。
 - 这证实：内置的 Kite 网络 ID、资产地址、EIP-712 `name/version` 与官方模板/SDK 实际输出的 402 challenge 一致；v2 `PAYMENT-REQUIRED` header 解析与规则在真实官方产物上工作正常。
 - 未做：未对模板发起携带支付头的请求（`--generate-payment` 等），因此未触发官方模板向真实 facilitator 调用 `/verify` `/settle`，也未向上游转发或产生任何结算。
 
@@ -118,12 +118,20 @@ bun src/cli.ts chain-check --network mainnet
 ### 2.4 本地 mock 验证记录：`scan-manifest` + SARIF 2.1.0（2026-12-19，不联网）
 
 - 启动 `bun src/cli.ts mock --port 4031`（本地 `127.0.0.1` mock 卖方），编写临时虚构 manifest `/tmp/x402-demo-service.yaml`（`status: testnet`、`network: eip155:2368`、`base_url: https://mock.example.com`，端点 `GET /v1/weather`（query `city=demo`）、`GET /v1/broken`、`GET /v1/cities/{city}`），通过 `--base-url http://127.0.0.1:4031` 覆盖目标主机后运行：
-  - 人类可读：`2 scanned / 1 skipped / 0 error · 22 pass / 1 warn / 7 fail`，结论 `FAIL`，退出码 `1`（完整输出见 README §6.12）。
-  - JSON：`scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；`/v1/weather` 15 pass，`/v1/broken` 7 pass / 1 warn / 7 fail（mock 的故意不合规 challenge），`/v1/cities/{city}` 被 `UNRESOLVED_PATH_PLACEHOLDER` 跳过且未发请求（README §6.12 片段）。
+  - 人类可读：`2 scanned / 1 skipped / 0 error · 25 pass / 1 warn / 7 fail`，结论 `FAIL`，退出码 `1`（完整输出见 README §6.12）。
+  - JSON：`scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；`/v1/weather` 17 pass（含 `X402-018/019` pass），`/v1/broken` 8 pass / 1 warn / 7 fail（mock 的故意不合规 challenge；`X402-019` 因无 ACAO 列入该端点 `scanReport.notEvaluated`），`/v1/cities/{city}` 被 `UNRESOLVED_PATH_PLACEHOLDER` 跳过且未发请求（README §6.12 片段）。
   - SARIF：`--format sarif` 产生 8 条 results（7 error + 1 warning），`driver.rules` 为 `X402-004`..`X402-011`，`automationDetails.id = "x402-doctor/scan-manifest"`，`artifactLocation.uri = "file:///tmp/x402-demo-service.yaml"`，`region.startLine = 1`（README §6.13 片段）。
 - 约束：以上全部是**本地 mock 数据与本地 HTTP 观测**，不是真实部署服务、真实 facilitator 或链上事实；没有签名、没有支付头、没有 `/verify` `/settle`、没有广播交易。
 - 自动化测试（`tests/scan-manifest.test.ts`，46 tests）在 `127.0.0.1` 临时 fixture 服务器或注入 `fetchImpl` 上覆盖相同路径，并在测试中直接断言请求不含 `payment-signature`/`x-payment`/`authorization`/`cookie` 等头、不带 body、`example_request.headers` 未发送。
 - **CI 托管 runner 记录（2026-12-19，push 触发的 tests job）**：commit `1363be7` 推送到 `origin main` 后，GitHub Actions run [50337301488](https://github.com/Zymonody7/x402-doctor/actions/runs/50337301488) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过（12s）：`bun test` **294 pass / 0 fail**（13 files，4.77s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped（未执行 `upload-sarif`，本仓库 workflow 未启用该步骤）。
+
+### 2.5 402 响应头卫生规则 `X402-018/019` 验证记录（2026-12-19，离线/mock）
+
+- **性质与依据等级**：`X402-018`（402 响应 `Cache-Control` 缓存卫生）与 `X402-019`（带 `Access-Control-Allow-Origin` 时 `Access-Control-Expose-Headers` 应显式包含 `PAYMENT-REQUIRED`）是**本地启发式卫生建议**，不是官方 x402 规范条款，也不是 Kite 官方要求；本仓库未找到官方规范对这两个响应头的强制规定，因此两条规则**仅 warn、从不 fail**，并在 README §7 与 `RULE_DEFINITIONS.summary` 中明确标注 `not an x402 spec requirement`。
+- **规则语义（本项目设计选择，已文档化）**：`X402-018` 在 `Cache-Control` 含 `no-store`/`no-cache`/`private` 且不含 `public` 时 pass；缺失、含 `public`（含与保护性指令同时出现）、仅 `max-age`/`s-maxage` 或缺少保护性指令时 warn。`X402-019` 仅在存在非空 ACAO 时评估；`Access-Control-Expose-Headers` 显式含 `PAYMENT-REQUIRED`（大小写不敏感、逗号分隔）时 pass；裸 `*` 视为不充分并 warn；缺失/不含时 warn；无 ACAO 时不评估。
+- **离线与本地 mock 验证**：`tests/header-hygiene.test.ts`（22 tests）覆盖上述全部判定分支、header 缺失/非 402 不评估、`Set-Cookie` 不进入报告、`scanUrl` 端到端、CLI 退出码（仅 `--fail-on-warn` 时 warn 影响退出码）与 SARIF warning 映射；`tests/mock.test.ts` 与 `tests/cli.test.ts` 验证本地 mock `/v1/sloppy` 卖方得到 `15 pass / 2 warn / 0 fail`（退出码 0）。clean mock 卖方 402 响应带 `Cache-Control: no-store`、`Access-Control-Allow-Origin: *`、`Access-Control-Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE`，两条规则均 pass。
+- **未验证**：未对真实已部署卖方或官方模板重新运行/回测 `X402-018/019`；未在真实浏览器/跨域环境验证 `Access-Control-Expose-Headers` 的可读性；未验证 CDN/反向代理的实际缓存行为、`Vary` 头或多值响应头合并边界。上述结论仅为离线测试与本地 mock 观测，不应视为对任何真实服务响应头合规性的断言。
+
 - **未做**：未对真实的已部署 HTTPS manifest 服务运行 `scan-manifest`；未在 GitHub 托管 runner 上执行 `upload-sarif`（code scanning 仅提供文档/注释示例）。
 
 ## 3. 协议约定与依据等级
@@ -144,18 +152,21 @@ bun src/cli.ts chain-check --network mainnet
 | `warnAboveWholeTokens = 10,000` | 仅 warn | 本地启发式，不是官方限额 |
 | timeout 1–300 秒、scheme 默认 `exact` | 默认配置，可覆盖 | 本地策略；Kite Passport 使用 `exact` 有官方文档依据（“Passport pays with the x402 exact scheme”） |
 | mock 响应附加 `mock: true` / `simulated: true` / `note` | 本地 mock 专属，用于诚实标注 | 本地设计；生产 facilitator 不应带这些字段，规则也不要求它们 |
+| 402 响应 `Cache-Control` 应含 `no-store`（或 `no-cache`/`private`）且不含 `public` | `X402-018`（仅 warn） | **本地启发式建议，不是官方 x402 规范**；未对真实卖方/浏览器/CDN 验证（§2.5） |
+| 带 `Access-Control-Allow-Origin` 的 402 响应应在 `Access-Control-Expose-Headers` 显式列出 `PAYMENT-REQUIRED`（裸 `*` 不视为通过） | `X402-019`（仅 warn） | **本地启发式建议，不是官方 x402 规范**；依据一般 CORS 语义（凭证模式请求下 `*` 不作通配）与浏览器端 payer 需求推断，未做真实浏览器验证（§2.5） |
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，294 pass / 0 fail，13 个测试文件）
+### 4.1 本地测试已验证（`bun test`，316 pass / 0 fail，14 个测试文件）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
 - ECDSA 确定性、low-S、恢复地址、篡改失败、错误域恢复失败。
 - v1/v2 challenge 解析与畸形输入（base64、UTF-8、JSON、版本、accepts、未知字段等）。
-- 17 条规则每个 pass/warn/fail 分支；header/body 冲突；mock 端到端。
+- 19 条规则每个 pass/warn/fail 分支；header/body 冲突；mock 端到端。
+- 402 响应头卫生 `X402-018/019`：缺失/空白/`public, max-age=60`/`no-store`/`private, max-age=0`/`no-cache`/大小写与多指令/引号值/冲突指令/无保护性指令；无 ACAO 不评估；ACAO 存在时 expose 缺失、不含、显式包含（大小写/逗号）、裸 `*`；`Set-Cookie` 不进入报告；`scanUrl` 端到端、本地 mock clean/sloppy、SARIF warning 映射与 19 条目录（`tests/header-hygiene.test.ts`，22 tests）。
 - mock facilitator：真实 EIP-712 验签、`accepted` 不一致、金额/收款人不一致、过期/未生效、重放拒绝。
-- mock 卖方：clean 上游不见凭证；leaky 上游收到并回显凭证 → `X402-016` fail；broken 7 fail/1 warn；reset。
+- mock 卖方：clean 上游不见凭证且 `X402-018/019` pass；leaky 上游收到并回显凭证 → `X402-016` fail；sloppy 响应带 `public, max-age=60` 且缺 Expose-Headers → `X402-018/019` warn、无 fail；broken 8 pass / 1 warn / 7 fail（`X402-019` 不评估）；reset。
 - CLI 子进程真实执行：退出码 0/1/2、JSON 错误、human 输出、`--generate-payment`、`--payment`、`--fail-on-warn`、`check-manifest`、`mock` 启停。
 - `scripts/action-scan.sh` 本地执行（clean exit 0；leaky + generate-payment exit 1；GITHUB_OUTPUT 与报告文件）。
 - `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
@@ -180,6 +191,7 @@ bun src/cli.ts chain-check --network mainnet
 - 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已两次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）与 2026-12-19 run 50337301488（294 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
+- `X402-018/019` 的判定是本地启发式建议，不是官方 x402 规范；未在真实浏览器、真实跨域 payer 或 CDN/反向代理环境中验证，也未对真实已部署卖方或官方模板回测这两条规则（§2.5）。
 - 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
 - 自定义密码学实现未做外部审计。
 
@@ -203,6 +215,7 @@ bun src/cli.ts mock --port 4020
 bun src/cli.ts scan http://127.0.0.1:4020/v1/weather
 bun src/cli.ts scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
 bun src/cli.ts scan http://127.0.0.1:4020/v1/leaky --generate-payment
+bun src/cli.ts scan http://127.0.0.1:4020/v1/sloppy
 bun src/cli.ts scan http://127.0.0.1:4020/v1/broken --format sarif
 bun src/cli.ts check-manifest examples/service.yaml
 # manifest 批量扫描（示例 manifest 的路径为 /v1/forecast；用 --base-url 指向本地 fixture 或 mock）
