@@ -124,6 +124,7 @@ bun src/cli.ts chain-check --network mainnet
 - 约束：以上全部是**本地 mock 数据与本地 HTTP 观测**，不是真实部署服务、真实 facilitator 或链上事实；没有签名、没有支付头、没有 `/verify` `/settle`、没有广播交易。
 - 自动化测试（`tests/scan-manifest.test.ts`，46 tests）在 `127.0.0.1` 临时 fixture 服务器或注入 `fetchImpl` 上覆盖相同路径，并在测试中直接断言请求不含 `payment-signature`/`x-payment`/`authorization`/`cookie` 等头、不带 body、`example_request.headers` 未发送。
 - **CI 托管 runner 记录（2026-12-19，push 触发的 tests job）**：commit `1363be7` 推送到 `origin main` 后，GitHub Actions run [50337301488](https://github.com/Zymonody7/x402-doctor/actions/runs/50337301488) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过（12s）：`bun test` **294 pass / 0 fail**（13 files，4.77s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped（未执行 `upload-sarif`，本仓库 workflow 未启用该步骤）。
+- **CI 托管 runner 记录（2026-12-19，`X402-018/019` 提交 `702bf24`）**：GitHub Actions run [50502783037](https://github.com/Zymonody7/x402-doctor/actions/runs/50502783037) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过：`bun test` **316 pass / 0 fail**（14 files，4.79s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped。
 
 ### 2.5 402 响应头卫生规则 `X402-018/019` 验证记录（2026-12-19，离线/mock）
 
@@ -189,7 +190,7 @@ bun src/cli.ts chain-check --network mainnet
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
-- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已两次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）与 2026-12-19 run 50337301488（294 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
+- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已三次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）与 2026-12-19 run 50502783037（316 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
 - `X402-018/019` 的判定是本地启发式建议，不是官方 x402 规范；未在真实浏览器、真实跨域 payer 或 CDN/反向代理环境中验证，也未对真实已部署卖方或官方模板回测这两条规则（§2.5）。
 - 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
