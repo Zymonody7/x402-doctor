@@ -1,10 +1,10 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-19（新增 `scan-manifest` 批量扫描与 `--format sarif`（SARIF 2.1.0）的离线测试与本地 mock 演示记录，见 §2.4；新增 warn-only 的 402 响应头卫生规则 `X402-018/019` 的离线/mock 验证记录，见 §2.5；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-20（新增本地 mock v1 卖方 `/v1/weather-v1` 的离线端到端记录，见 §2.6；修正 SARIF 中 warn-only `X402-018/019` 的 `defaultConfiguration.level` 并记录于 §4.1；此前的 `scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
 
 ## 1. 开发与核对方式
 
-- 开发于 2026-12-16/17/18/19 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2 与 §2.3 记录的只读 HTTP/RPC 核验。
+- 开发于 2026-12-16/17/18/19/20 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2 与 §2.3 记录的只读 HTTP/RPC 核验。
 - 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` / `scanManifest` 注入离线 fetch（`scan-manifest` 的 CLI 测试使用本地 `127.0.0.1` fixture + `--base-url`）。
 - 对外网络访问只有三个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）、`chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId` + `eth_call(..., "latest")`，不签名、不广播、不携带凭证；2026-12-18 记录于 §2.3）与 `scan-manifest`（对 manifest 中各可解析端点各发一次未支付 HTTP 请求，不携带任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不签名/广播；2026-12-19 仅做了本地 mock 运行，见 §2.4）。
 - 事实核对来源分三类：
@@ -135,6 +135,18 @@ bun src/cli.ts chain-check --network mainnet
 
 - **未做**：未对真实的已部署 HTTPS manifest 服务运行 `scan-manifest`；未在 GitHub 托管 runner 上执行 `upload-sarif`（code scanning 仅提供文档/注释示例）。
 
+### 2.6 本地 mock v1 卖方端到端验证记录（2026-12-20，离线/本地模拟）
+
+- **性质**：本地单进程 `bun src/cli.ts mock`（`127.0.0.1`）新增 v1 卖方端点 `/v1/weather-v1`。全部行为仅在本地 mock 内完成：**不向真实网络发请求、不调用真实 Kite RPC / Pieverse facilitator、不签名广播交易、没有链上结算**。以下为本地真实 HTTP 观测，不是真实 x402 v1 卖方或链上事实。
+- **未支付 402**：`GET /v1/weather-v1` 返回 HTTP 402，`content-type: application/json`，无 `PAYMENT-REQUIRED` 头；响应头 `Cache-Control: no-store`、`Access-Control-Allow-Origin: *`、`Access-Control-Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE`；body 为 `{ x402Version: 1, accepts: [{ scheme: "exact", network: "kite-testnet", maxAmountRequired: "1000000000000000", resource: "http://127.0.0.1:<port>/v1/weather-v1", description: "Mock v1 paid weather endpoint (local mock only)", mimeType: "application/json", payTo: "0xf3717C91c424BbCF7AE96E0A105253E985c616de", maxTimeoutSeconds: 60, asset: "0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A", extra: { name: "pieUSD", version: "1" } }] }`。`--network mainnet` 时短名映射为 `kite-mainnet`、资产 `USDC.e`、金额 `1000`、extra `{ name: "Bridged USDC (Kite AI)", version: "2" }`；短网络名从 `config.v1Aliases` 选择（默认优先 `kite-testnet`/`kite-mainnet`，自定义配置可用其它别名，无可用别名时拒绝启动）。
+- **未支付扫描**（真实本地输出，端口 4020）：`bun src/cli.ts scan http://127.0.0.1:4020/v1/weather-v1` → `Challenge : x402 v1 · 来源 body · 1 个 accepts 选项`，**17 pass / 0 warn / 0 fail**（退出码 0）；`X402-001` 来源 body、`X402-004` 期望 `maxAmountRequired`、`X402-005` 经 v1 别名解析到 `eip155:2368`、`X402-007` 字段 `maxAmountRequired`、`X402-011` EIP-712 域 pass、`X402-018/019` pass（响应头卫生合规）；`X402-016/017` 列入 `notEvaluated`。
+- **支付回放**：`bun src/cli.ts scan http://127.0.0.1:4020/v1/weather-v1 --generate-payment` → `支付回放 : 已执行（offline-generated-test-payment，X-Payment）→ HTTP 200 · X-PAYMENT-RESPONSE 有（标有 mock/simulated：仅本地模拟结算，未上链）`，**19 pass / 0 warn / 0 fail**（退出码 0）。实际链路：本地生成 v1 EIP-712 签名 → mock v1 卖方解码 `X-Payment` → mock facilitator `/v2/verify`（`verifyExactEvmPaymentV1` 适配后真实恢复公钥、校验时间窗与 nonce）→ mock 上游（不带 `X-Payment`）→ `/v2/settle`（合成交易）→ 200 + `X-PAYMENT-RESPONSE`（base64 JSON，含 `success: true`、64 位 hex 合成 `transaction`、`network: "eip155:2368"`、`payer`、`mock: true`、`simulated: true`、未上链说明）。`--payment <base64>` 走同一路径（`supplied-header`）。
+- **拒绝路径**（均返回 HTTP 402 + v1 challenge body 与 `error`/`reason`，无 `X-PAYMENT-RESPONSE`，不调用上游与 settle）：篡改签名 → `invalid_signature`；过期授权 → `authorization_expired`；错金额 → `authorization_value_mismatch`；错 payTo → `authorization_to_mismatch`；错资产 EIP-712 域 → `invalid_signature`；错 v1 网络/非 `exact` scheme → `payment_requirements_mismatch`（不调用 facilitator）；v2 载荷误用 `X-Payment` → `invalid_payment_payload` / `UNSUPPORTED_PAYMENT_VERSION`；畸形 base64/JSON/内层 → `BASE64_INVALID`/`JSON_INVALID`/`INVALID_PAYLOAD`；重放 → `payment_rejected` / `nonce_already_used` 且不产生第二次上游调用或结算。只发送 `PAYMENT-SIGNATURE` 时 v1 卖方视为未支付。
+- **脱敏与重置**：v1 上游请求 `credentialHeaderNames: []`、observations 原文不含 `X-Payment`/base64/签名/nonce；`POST /__mock/reset` 清空 v1 的观测、已用 nonce 与合成交易后，同一凭证可再次成功（仍为本地模拟）。
+- **自动化测试**：`tests/v1-mock-flow.test.ts`（26 tests）覆盖上述全部路径以及 `verifyExactEvmPaymentV1` 纯函数边界、`scanUrl` 对缺少 `X-PAYMENT-RESPONSE` 的 `X402-017` 失败判定、CLI 子进程 `scan`（未支付、`--generate-payment`、`--payment`）；`tests/cli.test.ts` 断言 `mock` 启动输出包含 v1 卖方 URL 且端点返回 `x402Version: 1` body。
+- **SARIF 修正**：`X402-018/019` 为 warn-only，`src/sarif.ts` 现将其 `tool.driver.rules[].defaultConfiguration.level` 设为 `"warning"`（`tests/header-hygiene.test.ts` 断言），其余规则与 `X402-NET` 保持 `"error"`（`tests/scan-manifest.test.ts` 既有断言继续通过）。
+- **仍未验证**：v1 流程仅与本地 mock 自身互操作；**未**对接任何真实 x402 v1 卖方或真实 facilitator，`X-PAYMENT-RESPONSE` 形状是本项目本地 mock 约定（沿用 v2 mock 的 base64 JSON + `mock/simulated` 标记，加 `X-` 前缀对应 `X-Payment`），不是官方逐字 schema；**未**在真实 Kite 链上完成任何结算或转账。
+
 ## 3. 协议约定与依据等级
 
 | 约定 | 本仓库做法 | 依据等级 |
@@ -144,6 +156,8 @@ bun src/cli.ts chain-check --network mainnet
 | v2 network 必须 CAIP-2；v1 用短名 | 规则 `X402-004` / `X402-005` | Kite Docs 明确 v1 短名与 v2 CAIP-2；官方仓库 README 的 Kite v2 示例 |
 | `PAYMENT-SIGNATURE`（v2）/ `X-Payment`（v1 遗留） | scanner/卖方按版本选择 | 官方仓库 README + Kite Docs（X-Payment）；社区参考实现 |
 | `PAYMENT-RESPONSE` 是 base64 JSON，含结算信息 | 结构校验 `success/settled`、`transaction/txHash`、`network` | 官方仓库 README 提及 header 与 tx hash；字段命名参考 x402 v2 / 社区模板（**不是**官方逐字 schema） |
+| v1 支付响应头 `X-PAYMENT-RESPONSE`（base64 JSON，同 v2 mock 字段 + `mock/simulated`） | mock v1 卖方成功回放时返回；scanner 对 v1 支付回放读取该头（v2 仍读 `PAYMENT-RESPONSE`）；v1 402 响应 `Access-Control-Expose-Headers` 显式列出 `X-PAYMENT-RESPONSE`（同时列 `PAYMENT-REQUIRED` 以兼容现有 `X402-019` 规则） | Kite Docs 的 v1 流程使用 `X-Payment` 请求头；`X-PAYMENT-RESPONSE` 与 v1 CORS 头列表是**本项目本地 mock 约定/启发式选择**，未在真实 v1 卖方或 facilitator 上验证 |
+| v1 支付载荷适配 `verifyExactEvmPaymentV1` | 校验 `x402Version: 1`、scheme/短网络别名（经 `v1Aliases`）后映射为 v2 等价 `accepted` 并复用 `verifyExactEvmPayment` | 本地设计；与 v2 mock 载荷约定一致的离线夹具，未在真实 facilitator 上验证 |
 | v2 `PAYMENT-SIGNATURE` 载荷形状 `{ x402Version: 2, accepted, payload: { signature, authorization } }` | 生成与 mock 校验使用 | x402 v2 约定 + `kite-x402-axum` / `kite-x402-hono` 类型与测试交叉核对；v0.1.0 未对真实 facilitator 回放验证 |
 | facilitator `/verify`、`/settle` 请求体 `{ x402Version, paymentPayload, paymentRequirements }` | mock 实现采用此形状 | 社区参考实现（Axum/Hono）+ x402 v2 约定；**mock 专属简化**，未声称与 `facilitator.pieverse.io/v2` 完全一致 |
 | `PAYMENT-SIGNATURE` 可被 mock 真实验签 | 因 mock 使用同一本地载荷约定 | 本地测试；**未在真实 Kite facilitator 上验证** |
@@ -158,7 +172,7 @@ bun src/cli.ts chain-check --network mainnet
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，316 pass / 0 fail，14 个测试文件）
+### 4.1 本地测试已验证（`bun test`，342 pass / 0 fail，15 个测试文件）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
@@ -168,6 +182,8 @@ bun src/cli.ts chain-check --network mainnet
 - 402 响应头卫生 `X402-018/019`：缺失/空白/`public, max-age=60`/`no-store`/`private, max-age=0`/`no-cache`/大小写与多指令/引号值/冲突指令/无保护性指令；无 ACAO 不评估；ACAO 存在时 expose 缺失、不含、显式包含（大小写/逗号）、裸 `*`；`Set-Cookie` 不进入报告；`scanUrl` 端到端、本地 mock clean/sloppy、SARIF warning 映射与 19 条目录（`tests/header-hygiene.test.ts`，22 tests）。
 - mock facilitator：真实 EIP-712 验签、`accepted` 不一致、金额/收款人不一致、过期/未生效、重放拒绝。
 - mock 卖方：clean 上游不见凭证且 `X402-018/019` pass；leaky 上游收到并回显凭证 → `X402-016` fail；sloppy 响应带 `public, max-age=60` 且缺 Expose-Headers → `X402-018/019` warn、无 fail；broken 8 pass / 1 warn / 7 fail（`X402-019` 不评估）；reset。
+- mock 卖方 v1 `/v1/weather-v1`（`tests/v1-mock-flow.test.ts`，26 tests）：v1 JSON body challenge 字段/别名/自定义 `v1Aliases`；`verifyExactEvmPaymentV1` 适配（有效、版本/形状/网络/scheme 错误，v2 校验器不受影响）；`--generate-payment` / `--payment` 端到端 19 pass 与 `X-PAYMENT-RESPONSE`（mock/simulated）；篡改签名、过期、错金额、错 payTo、错资产域、错网络/scheme、v2 载荷、畸形头、重放均 402 且不返回 200；v1 上游请求与 observations 不含 `X-Payment`/凭证；`/__mock/reset` 对 v1 生效；CLI 子进程未支付/生成支付/已有支付回放。
+- SARIF：`X402-018/019` 的 `defaultConfiguration.level` 为 `"warning"`（`tests/header-hygiene.test.ts`），其余规则与 `X402-NET` 保持 `"error"`（`tests/scan-manifest.test.ts` 既有断言）。
 - CLI 子进程真实执行：退出码 0/1/2、JSON 错误、human 输出、`--generate-payment`、`--payment`、`--fail-on-warn`、`check-manifest`、`mock` 启停。
 - `scripts/action-scan.sh` 本地执行（clean exit 0；leaky + generate-payment exit 1；GITHUB_OUTPUT 与报告文件）。
 - `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
@@ -181,6 +197,7 @@ bun src/cli.ts chain-check --network mainnet
 - mock 交易所有 `mock: true`、`simulated: true`；报告 `scope.onChainSettlementVerified = false`，`mockSettlementObserved` 仅在响应带 mock/simulated 标记时为 true。`chain-check` 报告固定 `scope = { liveReadOnly: true, mutationsPerformed: false, onChainSettlementVerified: false, transactionsBroadcast: false }`。
 - `tests/chain-check.test.ts` 中的 RPC 响应由测试用本地 ABI 编码器与 `domainSeparatorHex` 构造的 mock JSON-RPC 服务器/注入 fetch 提供，明确是模拟数据，不是链上事实。
 - `tests/scan-manifest.test.ts` 中的卖方响应由测试内的本地 `127.0.0.1` `Bun.serve` fixture 或注入 fetch 构造；README §6.12/§6.13 的演示输出来自本地 `bun src/cli.ts mock`，明确是本地 mock，不是真实服务。SARIF 中的 `X402-NET` 是端点操作错误的合成规则，不是协议规则。
+- v1 mock 卖方 `/v1/weather-v1` 的 challenge、`X-Payment` 验签、settle 结果与 `X-PAYMENT-RESPONSE` 全部来自本地 mock 内存状态；`transaction` 是 `keccak256` 合成 hash，响应带 `mock: true`/`simulated: true`，不是链上交易。README §6.3.1 与本文件 §2.6 的记录来自本地 `bun src/cli.ts mock`，不是真实 v1 服务或 facilitator。
 - mock payee 地址与 payer 地址都由公开测试字符串派生，任何人可推导私钥；**从未也不应接收真实资金**。
 - 没有使用 `kpass`、Kite Passport session、真实 pieUSD faucet 或任何真实支付凭证。
 
@@ -189,6 +206,7 @@ bun src/cli.ts chain-check --network mainnet
 - 2026-12-18 已通过 `chain-check` 对 `https://rpc-testnet.gokite.ai` 与 `https://rpc.gokite.ai` 做只读 RPC 核验（`eth_chainId`、`name()`、`version()`、`decimals()`、`symbol()`、`DOMAIN_SEPARATOR()`，见 §2.3）；**未**做任何写操作。测试网 `version()` 实测返回 `-32000 execution reverted`，仅 `DOMAIN_SEPARATOR()` 一致性间接确认其 EIP-712 `version = "1"`；未验证 token 合约源码、代理实现或升级状态，未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上可执行。
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
+- 未对接任何真实 x402 v1 卖方或真实 facilitator 验证 `/v1/weather-v1` 的互操作性；`X-PAYMENT-RESPONSE` 字段形状与 v1 CORS Expose-Headers 选择是本地 mock 约定；v1 结算同样是本地合成 hash，未上链。
 - 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已三次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）与 2026-12-19 run 50502783037（316 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
@@ -215,6 +233,8 @@ bun src/cli.ts mock --port 4020
 # 另一个终端：
 bun src/cli.ts scan http://127.0.0.1:4020/v1/weather
 bun src/cli.ts scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
+bun src/cli.ts scan http://127.0.0.1:4020/v1/weather-v1
+bun src/cli.ts scan http://127.0.0.1:4020/v1/weather-v1 --generate-payment
 bun src/cli.ts scan http://127.0.0.1:4020/v1/leaky --generate-payment
 bun src/cli.ts scan http://127.0.0.1:4020/v1/sloppy
 bun src/cli.ts scan http://127.0.0.1:4020/v1/broken --format sarif
