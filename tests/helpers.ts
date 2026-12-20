@@ -165,6 +165,7 @@ export function validPaidProbe(
     echoDetected: false,
     echoLocations: [],
     paymentResponseHeaderPresent: true,
+    paymentResponseHeaderName: 'PAYMENT-RESPONSE',
     paymentResponseRaw: null,
     paymentResponse: {
       success: true,

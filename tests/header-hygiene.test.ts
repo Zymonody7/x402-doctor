@@ -374,6 +374,9 @@ describe('SARIF and catalog coverage for header hygiene rules', () => {
       expect(run.results.map((result) => result.ruleId)).toEqual(['X402-018', 'X402-019']);
       expect(run.results.map((result) => result.level)).toEqual(['warning', 'warning']);
       expect(run.tool.driver.rules.map((rule) => rule.id)).toEqual(['X402-018', 'X402-019']);
+      expect(
+        run.tool.driver.rules.map((rule) => rule.defaultConfiguration.level),
+      ).toEqual(['warning', 'warning']);
       const definitions = new Map(RULE_DEFINITIONS.map((definition) => [definition.id, definition]));
       for (const rule of run.tool.driver.rules) {
         const definition = definitions.get(rule.id)!;

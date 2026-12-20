@@ -423,6 +423,8 @@ describe('CLI mock server', () => {
       expect(baseUrl).not.toBeNull();
       expect(output).toContain('LOCAL MOCK ONLY');
       expect(output).toContain('Settlement      : simulated only');
+      expect(output).toContain('Seller (v1)');
+      expect(output).toContain(`${baseUrl}/v1/weather-v1`);
 
       const health = await fetch(`${baseUrl}/healthz`);
       expect(health.status).toBe(200);
@@ -431,6 +433,11 @@ describe('CLI mock server', () => {
       const seller = await fetch(`${baseUrl}/v1/weather`);
       expect(seller.status).toBe(402);
       expect(seller.headers.get('payment-required')).not.toBeNull();
+
+      const v1Seller = await fetch(`${baseUrl}/v1/weather-v1`);
+      expect(v1Seller.status).toBe(402);
+      expect(v1Seller.headers.get('payment-required')).toBeNull();
+      expect(await v1Seller.json()).toMatchObject({ x402Version: 1 });
     } finally {
       proc.kill('SIGTERM');
       try {
