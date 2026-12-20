@@ -239,6 +239,51 @@ export function verifyExactEvmPayment(
   };
 }
 
+/**
+ * Verify an x402 v1 `X-Payment` payload:
+ *   { x402Version: 1, scheme, network: <short alias>, payload: { signature, authorization } }
+ *
+ * v1 payloads carry no `accepted` object, so this adapter maps the v1 envelope
+ * onto the v2 shape and reuses `verifyExactEvmPayment` for all real checks
+ * (requirements, EIP-712 recovery, authorization window, replay).
+ *
+ * `requirements` MUST be the v2-equivalent requirement: CAIP-2 `network` and
+ * `amount` (not a v1 short network name / `maxAmountRequired`). The v1 network
+ * alias is resolved through `config.v1Aliases` and must match `requirements.network`.
+ */
+export function verifyExactEvmPaymentV1(
+  paymentPayload: unknown,
+  requirements: unknown,
+  options: VerifyOptions = {},
+): ExactPaymentVerification {
+  const config = options.config ?? DEFAULT_CONFIG;
+  if (!isPlainObject(requirements)) return invalid('invalid_requirements');
+  if (!isPlainObject(paymentPayload)) return invalid('invalid_payment_payload');
+  if (paymentPayload.x402Version !== 1) {
+    return invalid('unsupported_payment_version');
+  }
+
+  const rawScheme = paymentPayload.scheme;
+  const rawNetwork = paymentPayload.network;
+  const payloadChain =
+    typeof rawNetwork === 'string' ? resolveChain(rawNetwork, 1, config) : undefined;
+
+  const adaptedPayload = {
+    x402Version: 2,
+    accepted: {
+      scheme: typeof rawScheme === 'string' ? rawScheme : null,
+      network: payloadChain?.network ?? null,
+      asset: requirements.asset,
+      amount: requirements.amount,
+      payTo: requirements.payTo,
+      extra: requirements.extra,
+    },
+    payload: paymentPayload.payload,
+  };
+
+  return verifyExactEvmPayment(adaptedPayload, requirements, options);
+}
+
 /** Synthetic, deterministic, non-broadcast transaction id for local mock settlement. */
 export function mockTransactionHash(
   network: string,

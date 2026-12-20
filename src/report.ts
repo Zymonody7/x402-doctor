@@ -34,6 +34,9 @@ export function formatHumanReport(report: ScanReport): string {
   }
 
   const probe = report.paidProbe;
+  const responseHeaderLabel =
+    probe?.paymentResponseHeaderName ??
+    (probe?.headerName === 'X-Payment' ? 'X-PAYMENT-RESPONSE' : 'PAYMENT-RESPONSE');
   if (!probe) {
     lines.push('支付回放  : 未执行（仅未支付静态检查）');
   } else if (probe.fetchError) {
@@ -42,13 +45,13 @@ export function formatHumanReport(report: ScanReport): string {
     const summary = probe.paymentResponseSummary;
     let settlement: string;
     if (summary && (summary.simulated === true || summary.mock === true)) {
-      settlement = 'PAYMENT-RESPONSE 有（标有 mock/simulated：仅本地模拟结算，未上链）';
+      settlement = `${responseHeaderLabel} 有（标有 mock/simulated：仅本地模拟结算，未上链）`;
     } else if (summary) {
-      settlement = 'PAYMENT-RESPONSE 有（仅结构检查，未独立验证链上结算）';
+      settlement = `${responseHeaderLabel} 有（仅结构检查，未独立验证链上结算）`;
     } else if (probe.paymentResponseHeaderPresent) {
-      settlement = 'PAYMENT-RESPONSE 无法解析';
+      settlement = `${responseHeaderLabel} 无法解析`;
     } else {
-      settlement = 'PAYMENT-RESPONSE 缺失';
+      settlement = `${responseHeaderLabel} 缺失`;
     }
     lines.push(
       `支付回放  : 已执行（${probe.mode}，${probe.headerName}）→ HTTP ${probe.status} · ${settlement}`,
@@ -68,7 +71,7 @@ export function formatHumanReport(report: ScanReport): string {
   lines.push('');
   lines.push('范围说明  : 仅离线协议/结构检查；不广播交易，也不证明链上结算。');
   if (report.scope.mockSettlementObserved) {
-    lines.push('            PAYMENT-RESPONSE 标有 mock/simulated：只表示本地模拟结算，未上链。');
+    lines.push(`            ${responseHeaderLabel} 标有 mock/simulated：只表示本地模拟结算，未上链。`);
   }
   lines.push('');
   lines.push('规则结果');

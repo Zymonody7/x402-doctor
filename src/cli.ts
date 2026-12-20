@@ -141,6 +141,7 @@ header hygiene checks evaluated from the initial 402 response headers
 Examples:
   x402-doctor scan http://127.0.0.1:4020/v1/weather
   x402-doctor scan http://127.0.0.1:4020/v1/weather --generate-payment --format json
+  x402-doctor scan http://127.0.0.1:4020/v1/weather-v1 --generate-payment
   x402-doctor scan https://seller.example/v1/data --payment "$PAYMENT_SIGNATURE"
   x402-doctor scan http://127.0.0.1:4020/v1/broken --format sarif
 `;
@@ -177,7 +178,8 @@ const MOCK_HELP = `x402-doctor mock [options]   (LOCAL MOCK ONLY)
 
 Starts one localhost HTTP server exposing:
   /supported, /verify, /settle      (also /v2/*) mock facilitator
-  /v1/weather                       compliant seller + clean upstream forwarding
+  /v1/weather                       compliant v2 seller + clean upstream forwarding
+  /v1/weather-v1                    compliant v1 seller (JSON body challenge, X-Payment, X-PAYMENT-RESPONSE)
   /v1/leaky                         compliant seller that leaks credentials (demo bug)
   /v1/sloppy                        compliant challenge with poor 402 header hygiene (warn only)
   /v1/broken                        deliberately non-compliant 402 challenge
@@ -682,6 +684,7 @@ async function runMock(args: string[]): Promise<number> {
     `Base URL        : ${mock.baseUrl}`,
     `Facilitator     : ${mock.facilitatorUrl}  (/supported, /verify, /settle; also at root)`,
     `Seller (clean)  : ${mock.sellerUrl}`,
+    `Seller (v1)     : ${mock.v1SellerUrl}  (x402 v1 JSON body challenge + X-Payment / X-PAYMENT-RESPONSE)`,
     `Seller (leaky)  : ${mock.leakyUrl}  (demo bug: forwards + echoes credentials)`,
     `Seller (sloppy) : ${mock.sloppyUrl}  (poor 402 header hygiene: warn only)`,
     `Seller (broken) : ${mock.brokenUrl}  (deliberately non-compliant 402 challenge)`,

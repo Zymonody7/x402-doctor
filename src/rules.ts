@@ -47,6 +47,8 @@ export interface PaidProbeObservation {
   echoDetected: boolean;
   echoLocations: string[];
   paymentResponseHeaderPresent: boolean;
+  /** `PAYMENT-RESPONSE` for x402 v2, `X-PAYMENT-RESPONSE` for x402 v1. */
+  paymentResponseHeaderName?: string;
   paymentResponseRaw: string | null;
   paymentResponse: unknown | null;
   paymentResponseDecodeError: string | null;
@@ -205,7 +207,7 @@ export const RULE_DEFINITIONS: readonly RuleDefinition[] = [
     group: 'paid-probe',
     when: 'paid-probe',
     summary:
-      'A paid replay must return HTTP 200 with a decodable PAYMENT-RESPONSE containing a success flag, a 32-byte transaction hash and the paid network. This checks shape only, not chain finality.',
+      'A paid replay must return HTTP 200 with a decodable PAYMENT-RESPONSE (v1: X-PAYMENT-RESPONSE) containing a success flag, a 32-byte transaction hash and the paid network. This checks shape only, not chain finality.',
   },
   {
     id: 'X402-018',
@@ -1058,36 +1060,40 @@ function evaluate017(ctx: RuleContext): RuleFinding | null {
   const probe = ctx.paidProbe;
   if (!probe || !probe.attempted) return null;
 
+  const headerLabel =
+    probe.paymentResponseHeaderName ??
+    (probe.headerName === 'X-Payment' ? 'X-PAYMENT-RESPONSE' : 'PAYMENT-RESPONSE');
   const base = {
     mode: probe.mode,
     headerName: probe.headerName,
     status: probe.status,
     fetchError: probe.fetchError,
     paymentResponseHeaderPresent: probe.paymentResponseHeaderPresent,
+    paymentResponseHeaderName: headerLabel,
     paymentResponseDecodeError: probe.paymentResponseDecodeError,
     expectedNetwork: probe.paidNetwork,
     settlementVerifiedOnChain: false,
   };
 
   if (probe.fetchError) {
-    return makeFinding('X402-017', 'fail', `支付回放请求失败，无法验证 200/PAYMENT-RESPONSE：${probe.fetchError}`, base);
+    return makeFinding('X402-017', 'fail', `支付回放请求失败，无法验证 200/${headerLabel}：${probe.fetchError}`, base);
   }
   if (probe.status !== 200) {
     return makeFinding('X402-017', 'fail', `支付回放返回 HTTP ${probe.status}，期望 200`, base);
   }
   if (!probe.paymentResponseHeaderPresent) {
-    return makeFinding('X402-017', 'fail', '支付回放响应缺少 PAYMENT-RESPONSE 响应头', base);
+    return makeFinding('X402-017', 'fail', `支付回放响应缺少 ${headerLabel} 响应头`, base);
   }
   if (probe.paymentResponseDecodeError) {
     return makeFinding(
       'X402-017',
       'fail',
-      `PAYMENT-RESPONSE 无法解码：${probe.paymentResponseDecodeError}`,
+      `${headerLabel} 无法解码：${probe.paymentResponseDecodeError}`,
       base,
     );
   }
   if (!isPlainObject(probe.paymentResponse)) {
-    return makeFinding('X402-017', 'fail', 'PAYMENT-RESPONSE 解码结果不是 JSON 对象', base);
+    return makeFinding('X402-017', 'fail', `${headerLabel} 解码结果不是 JSON 对象`, base);
   }
 
   const response = probe.paymentResponse;
@@ -1127,15 +1133,15 @@ function evaluate017(ctx: RuleContext): RuleFinding | null {
   };
 
   if (problems.length > 0) {
-    return makeFinding('X402-017', 'fail', `PAYMENT-RESPONSE 结构无效：${problems.join('；')}`, {
+    return makeFinding('X402-017', 'fail', `${headerLabel} 结构无效：${problems.join('；')}`, {
       ...evidence,
       problems,
     });
   }
 
   const message = simulated
-    ? 'PAYMENT-RESPONSE 结构有效（标有 mock/simulated：仅本地模拟结算，未上链）'
-    : 'PAYMENT-RESPONSE 结构有效（仅校验格式，未独立验证链上结算）';
+    ? `${headerLabel} 结构有效（标有 mock/simulated：仅本地模拟结算，未上链）`
+    : `${headerLabel} 结构有效（仅校验格式，未独立验证链上结算）`;
   return makeFinding('X402-017', 'pass', message, evidence);
 }
 

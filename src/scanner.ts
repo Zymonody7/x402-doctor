@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, type DoctorConfig } from './config.ts';
+import { DEFAULT_CONFIG, type DoctorConfig, resolveChain } from './config.ts';
 import { DoctorOperationalError } from './errors.ts';
 import { parseHttpChallenge, type ChallengeSource, type HttpChallengeParseResult, type ParseIssue } from './parser.ts';
 import {
@@ -45,6 +45,8 @@ export interface ScanPaidProbeReport {
   status: number | null;
   fetchError: string | null;
   paymentResponseHeaderPresent: boolean;
+  /** `PAYMENT-RESPONSE` (v2) or `X-PAYMENT-RESPONSE` (v1). */
+  paymentResponseHeaderName: string;
   paymentResponseDecodeError: string | null;
   paymentResponseSummary: Record<string, unknown> | null;
   echoDetected: boolean;
@@ -131,6 +133,22 @@ function errorMessage(error: unknown): string {
     return error.message;
   }
   return String(error);
+}
+
+/**
+ * Normalize the paid network into the CAIP-2 form used by PAYMENT-RESPONSE /
+ * X-PAYMENT-RESPONSE settlement results. v1 credentials carry a short alias.
+ */
+function normalizePaidNetwork(
+  rawNetwork: string | null,
+  version: 1 | 2 | null,
+  config: DoctorConfig,
+): string | null {
+  if (rawNetwork === null) return null;
+  if (version === 1) {
+    return resolveChain(rawNetwork, 1, config)?.network ?? rawNetwork;
+  }
+  return rawNetwork;
 }
 
 async function fetchWithTimeout(
@@ -355,6 +373,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
     let credential: string;
     let headerName: string;
     let paidNetwork: string | null = null;
+    let paidVersion: 1 | 2 | null = parsedChallenge?.x402Version ?? null;
     let mode: PaidProbeObservation['mode'];
 
     if (options.generatePayment) {
@@ -376,7 +395,8 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
         });
         credential = generated.base64;
         headerName = generated.headerName;
-        paidNetwork = generated.network;
+        paidVersion = parsedChallenge.x402Version;
+        paidNetwork = normalizePaidNetwork(generated.network, paidVersion, config);
       } catch (error) {
         throw new DoctorOperationalError(
           'PAYMENT_GENERATION_FAILED',
@@ -392,6 +412,8 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
       headerName = parsedChallenge?.x402Version === 1 ? 'X-Payment' : 'PAYMENT-SIGNATURE';
       const decoded = decodePaymentPayload(credential);
       if (decoded.ok) {
+        paidVersion = decoded.x402Version;
+        headerName = decoded.x402Version === 1 ? 'X-Payment' : 'PAYMENT-SIGNATURE';
         if (decoded.x402Version === 2) {
           paidNetwork =
             isPlainObject(decoded.payload.accepted) &&
@@ -399,11 +421,16 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
               ? decoded.payload.accepted.network
               : null;
         } else {
-          paidNetwork =
+          const rawNetwork =
             typeof decoded.payload.network === 'string' ? decoded.payload.network : null;
+          paidNetwork = normalizePaidNetwork(rawNetwork, 1, config);
         }
       }
     }
+
+    // x402 v2 reads `PAYMENT-RESPONSE`; x402 v1 reads `X-PAYMENT-RESPONSE`.
+    const paymentResponseHeaderName =
+      paidVersion === 1 ? 'X-PAYMENT-RESPONSE' : 'PAYMENT-RESPONSE';
 
     try {
       const paidResponse = await fetchWithTimeout(
@@ -432,7 +459,9 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
           fetchError: paidBodyError ?? 'could not read paid response body',
           echoDetected: false,
           echoLocations: [],
-          paymentResponseHeaderPresent: paidResponse.headers.get('payment-response') !== null,
+          paymentResponseHeaderPresent:
+            paidResponse.headers.get(paymentResponseHeaderName) !== null,
+          paymentResponseHeaderName,
           paymentResponseRaw: null,
           paymentResponse: null,
           paymentResponseDecodeError: null,
@@ -442,7 +471,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
       } else {
         const fingerprints = extractCredentialFingerprints(credential);
         const echoLocations = detectEcho(paidResponse.headers, paidBody.text, fingerprints);
-        const responseHeader = paidResponse.headers.get('payment-response');
+        const responseHeader = paidResponse.headers.get(paymentResponseHeaderName);
         const decodedResponse = decodePaymentResponseHeader(responseHeader);
         const simulationFlag =
           isPlainObject(decodedResponse.parsed) &&
@@ -462,6 +491,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
           echoDetected: echoLocations.length > 0,
           echoLocations,
           paymentResponseHeaderPresent: responseHeader !== null,
+          paymentResponseHeaderName,
           paymentResponseRaw: responseHeader,
           paymentResponse: decodedResponse.parsed,
           paymentResponseDecodeError: decodedResponse.decodeError,
@@ -479,6 +509,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
         echoDetected: false,
         echoLocations: [],
         paymentResponseHeaderPresent: false,
+        paymentResponseHeaderName,
         paymentResponseRaw: null,
         paymentResponse: null,
         paymentResponseDecodeError: null,
@@ -520,6 +551,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
         status: paidProbe.status,
         fetchError: paidProbe.fetchError,
         paymentResponseHeaderPresent: paidProbe.paymentResponseHeaderPresent,
+        paymentResponseHeaderName: paidProbe.paymentResponseHeaderName ?? 'PAYMENT-RESPONSE',
         paymentResponseDecodeError: paidProbe.paymentResponseDecodeError,
         paymentResponseSummary: summarizePaymentResponse(paidProbe.paymentResponse),
         echoDetected: paidProbe.echoDetected,

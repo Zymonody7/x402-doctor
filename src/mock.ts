@@ -1,5 +1,16 @@
-import { DEFAULT_CONFIG, type DoctorConfig, isKiteNetwork, type KiteNetwork } from './config.ts';
-import { mockTransactionHash, replayKeyFor, verifyExactEvmPayment } from './facilitator.ts';
+import {
+  DEFAULT_CONFIG,
+  type DoctorConfig,
+  isKiteNetwork,
+  type KiteNetwork,
+  resolveChain,
+} from './config.ts';
+import {
+  mockTransactionHash,
+  replayKeyFor,
+  verifyExactEvmPayment,
+  verifyExactEvmPaymentV1,
+} from './facilitator.ts';
 import { decodePaymentPayload } from './payment.ts';
 import { MOCK_PAYEE_ADDRESS } from './test-keys.ts';
 import { ADDRESS_RE, isZeroAddress, sameAddress } from './util/address.ts';
@@ -9,6 +20,7 @@ import { encodeBase64Utf8 } from './util/base64.ts';
  * Local mock ecosystem (single localhost HTTP server):
  *   - facilitator: /supported, /verify, /settle (also under /v2/*)
  *   - clean seller:   /v1/weather  (strips credentials before mock upstream)
+ *   - v1 seller:      /v1/weather-v1 (x402 v1 JSON body + X-Payment + X-PAYMENT-RESPONSE)
  *   - leaky seller:   /v1/leaky    (deliberately forwards/echoes credentials)
  *   - sloppy seller:  /v1/sloppy   (compliant challenge, poor 402 header hygiene)
  *   - broken seller:  /v1/broken   (deliberately non-compliant challenge)
@@ -70,6 +82,8 @@ export interface MockServer {
   baseUrl: string;
   facilitatorUrl: string;
   sellerUrl: string;
+  /** x402 v1 endpoint: 402 JSON body challenge + X-Payment / X-PAYMENT-RESPONSE. */
+  v1SellerUrl: string;
   leakyUrl: string;
   sloppyUrl: string;
   brokenUrl: string;
@@ -166,6 +180,21 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     );
   }
 
+  // v1 challenges use a short network name resolved through config.v1Aliases.
+  // Prefer `kite-testnet` / `kite-mainnet`, then any `kite*` alias, then the
+  // first configured alias that maps to this chain.
+  const v1AliasEntries = Object.entries(config.v1Aliases).filter(
+    ([, target]) => target === network,
+  );
+  const v1AliasEntry =
+    v1AliasEntries.find(([alias]) => alias === `kite-${chain.label}`) ??
+    v1AliasEntries.find(([alias]) => alias.startsWith('kite')) ??
+    v1AliasEntries[0];
+  if (!v1AliasEntry) {
+    throw new Error(`mock v1 seller requires a config.v1Aliases entry mapping to ${network}`);
+  }
+  const v1NetworkAlias = v1AliasEntry[0];
+
   const port = options.port ?? 0;
   const hostname = options.hostname ?? '127.0.0.1';
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
@@ -208,6 +237,25 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     };
   };
 
+  // x402 v1 challenge: JSON body with maxAmountRequired and a short network alias.
+  const offeredV1Requirement = (): Record<string, unknown> => ({
+    scheme: 'exact',
+    network: v1NetworkAlias,
+    maxAmountRequired: amount,
+    resource: `${baseUrl}/v1/weather-v1`,
+    description: 'Mock v1 paid weather endpoint (local mock only)',
+    mimeType: 'application/json',
+    payTo,
+    maxTimeoutSeconds,
+    asset: chain.asset,
+    extra: { name: chain.eip712.name, version: chain.eip712.version },
+  });
+
+  const buildV1Challenge = (): Record<string, unknown> => ({
+    x402Version: 1,
+    accepts: [offeredV1Requirement()],
+  });
+
   // Clean / leaky 402 responses expose the challenge to browsers and forbid
   // shared caching (X402-018 / X402-019 pass). The sloppy seller deliberately
   // omits Expose-Headers and sends a shared-cacheable Cache-Control (warn only).
@@ -220,6 +268,12 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     'cache-control': 'public, max-age=60',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Expose-Headers': null,
+  };
+  const V1_COMPLIANT_HEADERS: Record<string, string> = {
+    'cache-control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers':
+      'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE',
   };
 
   const challengeResponse = (
@@ -242,6 +296,17 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     }
     return new Response(JSON.stringify({ ...errorBody, mock: true }), { status: 402, headers });
   };
+
+  // v1 402: the JSON body itself is the challenge (plus optional error/reason
+  // fields on rejected paid retries). Headers stay cache/CORS compliant.
+  const v1ChallengeResponse = (errorBody: Record<string, unknown> = {}): Response =>
+    new Response(JSON.stringify({ ...errorBody, ...buildV1Challenge() }), {
+      status: 402,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        ...V1_COMPLIANT_HEADERS,
+      },
+    });
 
   const acceptedMatchesOffered = (accepted: unknown): boolean => {
     if (!isPlainObject(accepted)) return false;
@@ -310,17 +375,27 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     });
   };
 
+  // Route v1 payloads through the dedicated adapter; v2 payloads go through
+  // verifyExactEvmPayment unchanged.
+  const verifyPayment = (paymentPayload: unknown, requirements: unknown) => {
+    const options = {
+      config,
+      nowSeconds: now(),
+      settledNonces: state.settledNonces,
+    };
+    if (isPlainObject(paymentPayload) && paymentPayload.x402Version === 1) {
+      return verifyExactEvmPaymentV1(paymentPayload, requirements, options);
+    }
+    return verifyExactEvmPayment(paymentPayload, requirements, options);
+  };
+
   const handleVerify = (body: unknown): Response => {
     if (!isPlainObject(body) || !isPlainObject(body.paymentRequirements)) {
       recordFacilitatorCall('/verify', false, null, 'invalid_request');
       return jsonResponse({ isValid: false, invalidReason: 'invalid_request', mock: true }, 400);
     }
     const requirements = body.paymentRequirements;
-    const verification = verifyExactEvmPayment(body.paymentPayload, requirements, {
-      config,
-      nowSeconds: now(),
-      settledNonces: state.settledNonces,
-    });
+    const verification = verifyPayment(body.paymentPayload, requirements);
     recordFacilitatorCall('/verify', verification.valid, verification.network, verification.reason);
     if (verification.valid) {
       return jsonResponse({
@@ -345,11 +420,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       return jsonResponse({ success: false, errorReason: 'invalid_request', mock: true }, 400);
     }
     const requirements = body.paymentRequirements;
-    const verification = verifyExactEvmPayment(body.paymentPayload, requirements, {
-      config,
-      nowSeconds: now(),
-      settledNonces: state.settledNonces,
-    });
+    const verification = verifyPayment(body.paymentPayload, requirements);
     if (!verification.valid || !verification.replayKey || !verification.network || !verification.payer || !verification.nonce) {
       recordFacilitatorCall('/settle', false, verification.network, verification.reason);
       return jsonResponse({
@@ -462,6 +533,132 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       body.warning = 'MOCK LEAK DEMO: payment credential was forwarded to the upstream.';
     }
     return jsonResponse(body, 200);
+  };
+
+  const handleV1Seller = async (request: Request, url: URL): Promise<Response> => {
+    const credentialHeader = request.headers.get('x-payment');
+    state.sellerRequests.push({
+      sequence: nextSequence(state),
+      method: request.method,
+      path: url.pathname,
+      paidHeaderPresent: credentialHeader !== null && credentialHeader.trim() !== '',
+    });
+
+    if (credentialHeader === null || credentialHeader.trim() === '') {
+      return v1ChallengeResponse();
+    }
+
+    const decoded = decodePaymentPayload(credentialHeader);
+    if (!decoded.ok) {
+      return v1ChallengeResponse({ error: 'invalid_payment_payload', reason: decoded.code });
+    }
+    if (decoded.x402Version !== 1) {
+      return v1ChallengeResponse({
+        error: 'invalid_payment_payload',
+        reason: 'UNSUPPORTED_PAYMENT_VERSION',
+      });
+    }
+    const payloadNetwork = decoded.payload.network;
+    const payloadChain =
+      typeof payloadNetwork === 'string' ? resolveChain(payloadNetwork, 1, config) : undefined;
+    if (
+      decoded.payload.scheme !== 'exact' ||
+      !payloadChain ||
+      payloadChain.network !== chain.network
+    ) {
+      return v1ChallengeResponse({ error: 'payment_requirements_mismatch' });
+    }
+
+    const requirement = offeredRequirement();
+    let verifyJson: unknown;
+    try {
+      const verifyResponse = await fetch(`${baseUrl}/v2/verify`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          x402Version: 1,
+          paymentPayload: decoded.payload,
+          paymentRequirements: requirement,
+        }),
+      });
+      verifyJson = await verifyResponse.json();
+      if (!verifyResponse.ok) {
+        return jsonResponse({ error: 'mock_verify_failed', mock: true }, 502);
+      }
+    } catch {
+      return jsonResponse({ error: 'mock_verify_transport_failed', mock: true }, 502);
+    }
+    const verifyObject = isPlainObject(verifyJson) ? verifyJson : {};
+    if (verifyObject.isValid !== true) {
+      return v1ChallengeResponse({
+        error: 'payment_rejected',
+        reason:
+          typeof verifyObject.invalidReason === 'string'
+            ? verifyObject.invalidReason
+            : 'verify_failed',
+      });
+    }
+
+    let upstreamResponse: Response;
+    try {
+      // Clean v1 seller: never forward X-Payment or other client credentials.
+      upstreamResponse = await fetch(`${baseUrl}/__mock/upstream?via=weather-v1`, {
+        method: 'GET',
+        headers: {
+          accept: 'application/json',
+          'x-mock-upstream-auth': 'injected-by-mock-seller',
+        },
+      });
+    } catch {
+      return jsonResponse({ error: 'mock_upstream_transport_failed', mock: true }, 502);
+    }
+    const upstreamText = await upstreamResponse.text();
+    if (!upstreamResponse.ok) {
+      return jsonResponse(
+        { error: 'mock_upstream_failed', upstreamStatus: upstreamResponse.status, mock: true },
+        502,
+      );
+    }
+
+    let settleJson: unknown;
+    try {
+      const settleResponse = await fetch(`${baseUrl}/v2/settle`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          x402Version: 1,
+          paymentPayload: decoded.payload,
+          paymentRequirements: requirement,
+        }),
+      });
+      settleJson = await settleResponse.json();
+      if (!settleResponse.ok) {
+        return jsonResponse({ error: 'mock_settlement_failed', mock: true }, 502);
+      }
+    } catch {
+      return jsonResponse({ error: 'mock_settlement_transport_failed', mock: true }, 502);
+    }
+    const settleObject = isPlainObject(settleJson) ? settleJson : {};
+    if (settleObject.success !== true) {
+      return jsonResponse(
+        {
+          error: 'mock_settlement_failed',
+          reason:
+            typeof settleObject.errorReason === 'string' ? settleObject.errorReason : 'settle_failed',
+          mock: true,
+        },
+        502,
+      );
+    }
+
+    return new Response(upstreamText, {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'X-PAYMENT-RESPONSE': encodeBase64Utf8(JSON.stringify(settleObject)),
+      },
+    });
   };
 
   const handleSeller = async (request: Request, url: URL): Promise<Response> => {
@@ -609,7 +806,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
         const path = url.pathname;
 
         if (path === '/' && request.method === 'GET') {
-          return jsonResponse({ mock: true, ...publicUrls(), endpoints: { seller: '/v1/weather', leaky: '/v1/leaky', sloppy: '/v1/sloppy', broken: '/v1/broken', health: '/healthz', observations: '/__mock/observations', reset: 'POST /__mock/reset', facilitator: ['/supported', '/verify', '/settle', '/v2/supported', '/v2/verify', '/v2/settle'] } });
+          return jsonResponse({ mock: true, ...publicUrls(), endpoints: { seller: '/v1/weather', v1Seller: '/v1/weather-v1', leaky: '/v1/leaky', sloppy: '/v1/sloppy', broken: '/v1/broken', health: '/healthz', observations: '/__mock/observations', reset: 'POST /__mock/reset', facilitator: ['/supported', '/verify', '/settle', '/v2/supported', '/v2/verify', '/v2/settle'] } });
         }
         if (path === '/healthz') return jsonResponse({ status: 'ok', mock: true });
         if (path === '/__mock/observations' && request.method === 'GET') {
@@ -630,6 +827,9 @@ export function startMockServer(options: MockOptions = {}): MockServer {
           return await handleFacilitator(request, facilitatorPath);
         }
 
+        if (path === '/v1/weather-v1') {
+          return await handleV1Seller(request, url);
+        }
         if (
           path === '/v1/weather' ||
           path === '/v1/leaky' ||
@@ -662,6 +862,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
     baseUrl: string;
     facilitatorUrl: string;
     sellerUrl: string;
+    v1SellerUrl: string;
     leakyUrl: string;
     sloppyUrl: string;
     brokenUrl: string;
@@ -672,6 +873,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       baseUrl,
       facilitatorUrl: `${baseUrl}/v2`,
       sellerUrl: `${baseUrl}/v1/weather`,
+      v1SellerUrl: `${baseUrl}/v1/weather-v1`,
       leakyUrl: `${baseUrl}/v1/leaky`,
       sloppyUrl: `${baseUrl}/v1/sloppy`,
       brokenUrl: `${baseUrl}/v1/broken`,

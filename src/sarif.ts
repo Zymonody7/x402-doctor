@@ -89,6 +89,13 @@ export const X402_NET_RULE: SarifRule = {
   },
 };
 
+/**
+ * X402-018 / X402-019 are warn-only heuristics, so their advertised default
+ * SARIF level is "warning" rather than "error". Every other rule can fail and
+ * keeps the "error" default.
+ */
+const WARN_ONLY_RULE_IDS = new Set(['X402-018', 'X402-019']);
+
 function sarifRuleFromDefinition(definition: RuleDefinition): SarifRule {
   return {
     id: definition.id,
@@ -96,7 +103,9 @@ function sarifRuleFromDefinition(definition: RuleDefinition): SarifRule {
     shortDescription: { text: definition.title },
     fullDescription: { text: definition.summary },
     helpUri: SARIF_HELP_URI,
-    defaultConfiguration: { level: 'error' },
+    defaultConfiguration: {
+      level: WARN_ONLY_RULE_IDS.has(definition.id) ? 'warning' : 'error',
+    },
     properties: { group: definition.group, when: definition.when, title: definition.title },
   };
 }
