@@ -1,6 +1,6 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-20（新增本地 mock v1 卖方 `/v1/weather-v1` 的离线端到端记录，见 §2.6；修正 SARIF 中 warn-only `X402-018/019` 的 `defaultConfiguration.level` 并记录于 §4.1；此前的 `scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-20（新增本地 mock v1 卖方 `/v1/weather-v1` 的离线端到端记录，见 §2.6；修正 SARIF 中 warn-only `X402-018/019` 的 `defaultConfiguration.level` 并记录于 §4.1；此前的 `scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5；2026-12-20 push 的 CI run [50563334084](https://github.com/Zymonody7/x402-doctor/actions/runs/50563334084) 已通过（342 pass / 15 files）；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
 
 ## 1. 开发与核对方式
 
@@ -146,6 +146,7 @@ bun src/cli.ts chain-check --network mainnet
 - **自动化测试**：`tests/v1-mock-flow.test.ts`（26 tests）覆盖上述全部路径以及 `verifyExactEvmPaymentV1` 纯函数边界、`scanUrl` 对缺少 `X-PAYMENT-RESPONSE` 的 `X402-017` 失败判定、CLI 子进程 `scan`（未支付、`--generate-payment`、`--payment`）；`tests/cli.test.ts` 断言 `mock` 启动输出包含 v1 卖方 URL 且端点返回 `x402Version: 1` body。
 - **SARIF 修正**：`X402-018/019` 为 warn-only，`src/sarif.ts` 现将其 `tool.driver.rules[].defaultConfiguration.level` 设为 `"warning"`（`tests/header-hygiene.test.ts` 断言），其余规则与 `X402-NET` 保持 `"error"`（`tests/scan-manifest.test.ts` 既有断言继续通过）。
 - **仍未验证**：v1 流程仅与本地 mock 自身互操作；**未**对接任何真实 x402 v1 卖方或真实 facilitator，`X-PAYMENT-RESPONSE` 形状是本项目本地 mock 约定（沿用 v2 mock 的 base64 JSON + `mock/simulated` 标记，加 `X-` 前缀对应 `X-Payment`），不是官方逐字 schema；**未**在真实 Kite 链上完成任何结算或转账。
+- **CI 托管 runner 记录（2026-12-20，v1 mock 提交 `0ab68c0`）**：推送到 `origin main` 后，GitHub Actions run [50563334084](https://github.com/Zymonody7/x402-doctor/actions/runs/50563334084) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过：`bun test` **342 pass / 0 fail**（2121 expect() calls，15 files，4.51s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped。该 runner 记录仅证明离线测试与示例 manifest 校验在托管环境通过，不代表任何真实链上结算。
 
 ## 3. 协议约定与依据等级
 
@@ -208,7 +209,7 @@ bun src/cli.ts chain-check --network mainnet
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未对接任何真实 x402 v1 卖方或真实 facilitator 验证 `/v1/weather-v1` 的互操作性；`X-PAYMENT-RESPONSE` 字段形状与 v1 CORS Expose-Headers 选择是本地 mock 约定；v1 结算同样是本地合成 hash，未上链。
 - 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
-- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已三次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）与 2026-12-19 run 50502783037（316 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
+- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已四次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）、2026-12-19 run 50502783037（316 pass + `check-manifest`）与 2026-12-20 run 50563334084（342 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
 - `X402-018/019` 的判定是本地启发式建议，不是官方 x402 规范；未在真实浏览器、真实跨域 payer 或 CDN/反向代理环境中验证，也未对真实已部署卖方或官方模板回测这两条规则（§2.5）。
 - 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
