@@ -2,9 +2,12 @@ import { test, expect, describe } from 'bun:test';
 import { resolve } from 'node:path';
 import { DEFAULT_CONFIG, type DoctorConfig, type KiteNetwork } from '../src/config.ts';
 import { domainSeparatorHex } from '../src/crypto/eip712.ts';
+import { keccak256 } from '../src/crypto/keccak.ts';
+import { utf8ToBytes } from '../src/util/hex.ts';
 import {
   DEFAULT_CHAIN_CHECK_NETWORK,
   DEFAULT_RPC_URLS,
+  EIP1967_IMPLEMENTATION_SLOT,
   ERC20_CALL_SELECTORS,
   checkChain,
   decodeAbiBytes32,
@@ -12,6 +15,8 @@ import {
   decodeAbiUint,
   formatChainHumanReport,
   formatChainJsonReport,
+  parseCodeResult,
+  parseEip1967ImplementationSlot,
   parseHexQuantity,
   resolveChainCheckNetwork,
   resolveRpcUrl,
@@ -88,6 +93,24 @@ interface MockRpcOptions {
   decimals?: RpcOverride;
   domainSeparator?: RpcOverride;
   symbol?: RpcOverride;
+  /** eth_getCode(asset) override. */
+  assetCode?: RpcOverride;
+  /** eth_getStorageAt(asset, EIP1967_IMPLEMENTATION_SLOT) override. */
+  implementationSlot?: RpcOverride;
+  /** eth_getCode(implementation) override. */
+  implementationCode?: RpcOverride;
+}
+
+// Offline fixture values (not real chain data).
+const MOCK_ASSET_CODE =
+  '0x6080604052348015600f57600080fd5b506004361060285760003560e01c8063';
+const MOCK_IMPLEMENTATION = '0x1234567890abcdef1234567890abcdef12345678';
+const MOCK_IMPLEMENTATION_CODE =
+  '0x6080604052348015600f57600080fd5b506004361060325760003560e01c80632e1a7d4d146036575b600080fd5b';
+const ZERO_WORD = `0x${'00'.repeat(32)}`;
+
+function slotWordForAddress(address: string): string {
+  return `0x${'00'.repeat(12)}${address.slice(2).toLowerCase()}`;
 }
 
 interface RecordedRpcRequest {
@@ -143,6 +166,7 @@ function createMockRpc(options: MockRpcOptions = {}) {
   };
   const defaultChainId = network === 'eip155:2366' ? '0x93e' : '0x940';
 
+  const zeroWord = ZERO_WORD;
   const respond = (raw: any): Response => {
     const id = raw?.id;
     if (raw?.method === 'eth_chainId') {
@@ -158,6 +182,30 @@ function createMockRpc(options: MockRpcOptions = {}) {
       const override = options[entry.key] as RpcOverride | undefined;
       if (override) return applyOverride(id, override, entry.value);
       return jsonResponse({ jsonrpc: '2.0', id, result: entry.value });
+    }
+    if (raw?.method === 'eth_getCode') {
+      const address = String(raw?.params?.[0] ?? '').toLowerCase();
+      if (address === chain.asset.toLowerCase()) {
+        if (options.assetCode) return applyOverride(id, options.assetCode, MOCK_ASSET_CODE);
+        return jsonResponse({ jsonrpc: '2.0', id, result: MOCK_ASSET_CODE });
+      }
+      if (address === MOCK_IMPLEMENTATION.toLowerCase()) {
+        if (options.implementationCode) {
+          return applyOverride(id, options.implementationCode, MOCK_IMPLEMENTATION_CODE);
+        }
+        return jsonResponse({ jsonrpc: '2.0', id, result: MOCK_IMPLEMENTATION_CODE });
+      }
+      return jsonResponse({ jsonrpc: '2.0', id, result: '0x' });
+    }
+    if (raw?.method === 'eth_getStorageAt') {
+      const slot = String(raw?.params?.[1] ?? '').toLowerCase();
+      if (slot !== EIP1967_IMPLEMENTATION_SLOT) {
+        return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32602, message: 'unexpected slot' } });
+      }
+      if (options.implementationSlot) {
+        return applyOverride(id, options.implementationSlot, zeroWord);
+      }
+      return jsonResponse({ jsonrpc: '2.0', id, result: zeroWord });
     }
     return jsonResponse({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });
   };
@@ -327,7 +375,7 @@ describe('ABI decoding helpers', () => {
 // ---------------------------------------------------------------------------
 
 describe('checkChain (injected fetch, offline mock RPC)', () => {
-  test('compliant testnet mock yields 7 pass and matches locally computed domain separator', async () => {
+  test('compliant testnet mock yields 9 pass and matches locally computed domain separator', async () => {
     const mock = createMockRpc();
     const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
 
@@ -354,10 +402,12 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       'CHAIN-005',
       'CHAIN-006',
       'CHAIN-007',
+      'CHAIN-008',
+      'CHAIN-009',
     ]);
     expect(report.findings.every((item) => item.status === 'pass')).toBe(true);
     expect(report.notEvaluated).toEqual([]);
-    expect(report.summary).toEqual({ pass: 7, warn: 0, fail: 0, total: 7, verdict: 'pass' });
+    expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
     expect(report.onChain).toEqual({
       chainId: 2368,
       chainIdHex: '0x940',
@@ -367,6 +417,14 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       symbol: 'pieUSD',
       domainSeparator: expectedDomainSeparator('eip155:2368'),
       expectedDomainSeparator: expectedDomainSeparator('eip155:2368'),
+      assetHasCode: true,
+      assetCodeBytes: (MOCK_ASSET_CODE.length - 2) / 2,
+      proxy: {
+        isEip1967Proxy: false,
+        implementation: null,
+        implementationHasCode: null,
+        implementationCodeBytes: null,
+      },
     });
     expect(report.rpc.chainId).toMatchObject({
       method: 'eth_chainId',
@@ -385,13 +443,22 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       'symbol()',
     ]);
     expect(report.rpc.tokenCalls.every((call) => call.httpStatus === 200 && call.ok)).toBe(true);
+    expect(report.rpc.contractCalls.map((call) => call.method)).toEqual([
+      'eth_getCode',
+      'eth_getStorageAt',
+    ]);
+    expect(report.rpc.contractCalls.map((call) => call.label)).toEqual([
+      'eth_getCode(asset)',
+      'eth_getStorageAt(EIP-1967 implementation)',
+    ]);
+    expect(report.rpc.contractCalls.every((call) => call.httpStatus === 200 && call.ok)).toBe(true);
   });
 
   test('sends only read-only JSON-RPC POSTs with no credentials and redirect: manual', async () => {
     const mock = createMockRpc();
     await checkChain({ rpcUrl: 'https://rpc.mock.invalid/rpc?key=test', fetchImpl: mock.fetchImpl });
 
-    expect(mock.requests).toHaveLength(6);
+    expect(mock.requests).toHaveLength(8);
     expect(mock.requests.map((entry) => entry.raw.method)).toEqual([
       'eth_chainId',
       'eth_call',
@@ -399,21 +466,35 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       'eth_call',
       'eth_call',
       'eth_call',
+      'eth_getCode',
+      'eth_getStorageAt',
     ]);
-    expect(mock.requests.map((entry) => entry.raw.id)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(mock.requests.map((entry) => entry.raw.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(mock.requests[0].raw).toEqual({
       jsonrpc: '2.0',
       id: 1,
       method: 'eth_chainId',
       params: [],
     });
-    expect(mock.requests.slice(1).map((entry) => entry.raw.params)).toEqual([
+    expect(mock.requests.slice(1, 6).map((entry) => entry.raw.params)).toEqual([
       [{ to: PIEUSD, data: ERC20_CALL_SELECTORS.name }, 'latest'],
       [{ to: PIEUSD, data: ERC20_CALL_SELECTORS.version }, 'latest'],
       [{ to: PIEUSD, data: ERC20_CALL_SELECTORS.decimals }, 'latest'],
       [{ to: PIEUSD, data: ERC20_CALL_SELECTORS.domainSeparator }, 'latest'],
       [{ to: PIEUSD, data: ERC20_CALL_SELECTORS.symbol }, 'latest'],
     ]);
+    expect(mock.requests[6].raw).toEqual({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'eth_getCode',
+      params: [PIEUSD, 'latest'],
+    });
+    expect(mock.requests[7].raw).toEqual({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'eth_getStorageAt',
+      params: [PIEUSD, EIP1967_IMPLEMENTATION_SLOT, 'latest'],
+    });
     for (const entry of mock.requests) {
       expect(entry.input).toBe('https://rpc.mock.invalid/rpc?key=test');
       expect(entry.init?.method).toBe('POST');
@@ -445,7 +526,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       rpcUrl: 'https://rpc.gokite.ai',
       asset: USDCE,
     });
-    expect(report.summary).toEqual({ pass: 7, warn: 0, fail: 0, total: 7, verdict: 'pass' });
+    expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
     expect(report.onChain.chainId).toBe(2366);
     expect(report.onChain.chainIdHex).toBe('0x93e');
     expect(report.onChain.name).toBe('Bridged USDC (Kite AI)');
@@ -478,7 +559,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
     expect(map.get('CHAIN-005')).toBe('pass');
     expect(map.get('CHAIN-006')).toBe('pass');
     expect(report.onChain.chainId).toBe(1);
-    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 1, total: 7, verdict: 'fail' });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
     expect(findingById(report, 'CHAIN-002')?.evidence).toMatchObject({
       expectedChainId: 2368,
       actualChainId: 1,
@@ -505,7 +586,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       symbol: { kind: 'result', value: encodeAbiBytes32String('pieUSD') },
     });
     const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
-    expect(report.summary).toEqual({ pass: 7, warn: 0, fail: 0, total: 7, verdict: 'pass' });
+    expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
     expect(findingById(report, 'CHAIN-003')?.evidence.encoding).toBe('bytes32-string');
     expect(findingById(report, 'CHAIN-007')?.evidence.encoding).toBe('bytes32-string');
   });
@@ -519,7 +600,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       expectedVersion: '1',
       actualVersion: '2',
     });
-    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 1, total: 7, verdict: 'fail' });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
   });
 
   test('version() execution revert is a warning (not a failure) because version() is optional', async () => {
@@ -537,7 +618,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
     });
     expect(report.onChain.version).toBeNull();
     expect(report.onChain.domainSeparator).toBe(expectedDomainSeparator('eip155:2368'));
-    expect(report.summary).toEqual({ pass: 6, warn: 1, fail: 0, total: 7, verdict: 'pass' });
+    expect(report.summary).toEqual({ pass: 8, warn: 1, fail: 0, total: 9, verdict: 'pass' });
   });
 
   test('version() empty 0x return is a warning', async () => {
@@ -566,7 +647,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       expectedDecimals: 18,
       actualDecimals: 6,
     });
-    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 1, total: 7, verdict: 'fail' });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
   });
 
   test('decimals() out of uint8 range or malformed data fails CHAIN-005', async () => {
@@ -605,7 +686,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
         verifyingContract: PIEUSD,
       },
     });
-    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 1, total: 7, verdict: 'fail' });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
   });
 
   test('DOMAIN_SEPARATOR malformed or empty return fails CHAIN-006', async () => {
@@ -624,7 +705,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
     const finding = findingById(report, 'CHAIN-007');
     expect(finding?.status).toBe('warn');
     expect(finding?.evidence).toMatchObject({ expectedSymbol: 'pieUSD', actualSymbol: 'PIE' });
-    expect(report.summary).toEqual({ pass: 6, warn: 1, fail: 0, total: 7, verdict: 'pass' });
+    expect(report.summary).toEqual({ pass: 8, warn: 1, fail: 0, total: 9, verdict: 'pass' });
   });
 
   test('symbol() RPC error or empty return is only a warning', async () => {
@@ -657,6 +738,8 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       'CHAIN-005',
       'CHAIN-006',
       'CHAIN-007',
+      'CHAIN-008',
+      'CHAIN-009',
     ]);
     expect(report.summary).toEqual({ pass: 0, warn: 0, fail: 1, total: 1, verdict: 'fail' });
     expect(report.onChain.chainId).toBeNull();
@@ -706,7 +789,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       expect(report.findings[0].id).toBe('CHAIN-001');
       expect(report.findings[0].status).toBe('fail');
       expect(report.findings[0].evidence.errorKind).toBe(item.errorKind);
-      expect(report.notEvaluated).toHaveLength(6);
+      expect(report.notEvaluated).toHaveLength(8);
     }
   });
 
@@ -755,7 +838,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       error: 'HTTP 500',
     });
     expect(report.rpc.tokenCalls[0]).toMatchObject({ label: 'name()', httpStatus: 500, ok: false });
-    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 1, total: 7, verdict: 'fail' });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
   });
 
   test('JSON-RPC error on decimals() fails CHAIN-005 without affecting other rules', async () => {
@@ -765,7 +848,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
     const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
     expect(statuses(report).get('CHAIN-005')).toBe('fail');
     expect(findingById(report, 'CHAIN-005')?.message).toContain('execution reverted');
-    expect(report.summary).toEqual({ pass: 6, warn: 0, fail: 1, total: 7, verdict: 'fail' });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
   });
 
   test('invalid JSON on a token eth_call fails the affected rule', async () => {
@@ -875,6 +958,387 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// EIP-1967 slot constant, code/storage parsers, CHAIN-008 and CHAIN-009
+// ---------------------------------------------------------------------------
+
+describe('EIP-1967 slot constant and code/storage parsers', () => {
+  test('EIP-1967 implementation slot equals keccak256("eip1967.proxy.implementation") - 1', () => {
+    const hash = keccak256(utf8ToBytes('eip1967.proxy.implementation'));
+    const hashBig = BigInt(`0x${bytesToHex(hash)}`);
+    const slot = `0x${(hashBig - 1n).toString(16).padStart(64, '0')}`;
+    expect(EIP1967_IMPLEMENTATION_SLOT).toBe(slot);
+    expect(EIP1967_IMPLEMENTATION_SLOT).toBe(
+      '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc',
+    );
+    expect(EIP1967_IMPLEMENTATION_SLOT).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  test('parseCodeResult reports byte count, 32-byte prefix and truncation without full code', () => {
+    const short = parseCodeResult('0x6080604052');
+    expect(short).toEqual({
+      ok: true,
+      hasCode: true,
+      codeBytes: 5,
+      codePrefix: '0x6080604052',
+      codePrefixTruncated: false,
+    });
+    const longHex = `0x${'AB'.repeat(100)}`;
+    const long = parseCodeResult(longHex);
+    expect(long).toMatchObject({
+      ok: true,
+      hasCode: true,
+      codeBytes: 100,
+      codePrefix: `0x${'ab'.repeat(32)}`,
+      codePrefixTruncated: true,
+    });
+    expect(parseCodeResult('0x')).toEqual({
+      ok: true,
+      hasCode: false,
+      codeBytes: 0,
+      codePrefix: '0x',
+      codePrefixTruncated: false,
+    });
+    for (const bad of ['', '0x123', '0xzz', '6080', 123, null, undefined]) {
+      const result = parseCodeResult(bad);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('parseEip1967ImplementationSlot parses zero, left-padded addresses and rejects malformed words', () => {
+    expect(parseEip1967ImplementationSlot(ZERO_WORD)).toEqual({
+      ok: true,
+      isZero: true,
+      address: null,
+    });
+    expect(
+      parseEip1967ImplementationSlot(slotWordForAddress('0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD')),
+    ).toEqual({ ok: true, isZero: false, address: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' });
+
+    const badValues: unknown[] = [
+      '0x',
+      '0x1234',
+      `0x${'00'.repeat(31)}`,
+      `0x${'00'.repeat(33)}`,
+      `0x${'zz'.repeat(32)}`,
+      `0x01${'00'.repeat(31)}`,
+      `0x${'ff'.repeat(32)}`,
+      42,
+      null,
+    ];
+    for (const bad of badValues) {
+      const result = parseEip1967ImplementationSlot(bad);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('CHAIN-008 asset contract code (eth_getCode)', () => {
+  test('non-empty bytecode passes and records byte count and prefix', async () => {
+    const mock = createMockRpc();
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    const finding = findingById(report, 'CHAIN-008');
+    expect(finding?.status).toBe('pass');
+    expect(finding?.message).toContain('存在合约代码');
+    expect(finding?.evidence).toMatchObject({
+      method: 'eth_getCode',
+      address: PIEUSD,
+      blockTag: 'latest',
+      errorKind: 'ok',
+      codeBytes: (MOCK_ASSET_CODE.length - 2) / 2,
+      codePrefix: MOCK_ASSET_CODE,
+      codePrefixTruncated: false,
+    });
+    expect(report.onChain.assetHasCode).toBe(true);
+    expect(report.onChain.assetCodeBytes).toBe((MOCK_ASSET_CODE.length - 2) / 2);
+  });
+
+  test('large bytecode is summarized (byte count + 32-byte prefix) and not embedded in full', async () => {
+    const hugeCode = `0x${'60'.repeat(500)}`;
+    const mock = createMockRpc({ assetCode: { kind: 'result', value: hugeCode } });
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    const finding = findingById(report, 'CHAIN-008');
+    expect(finding?.status).toBe('pass');
+    expect(finding?.evidence).toMatchObject({
+      codeBytes: 500,
+      codePrefix: `0x${'60'.repeat(32)}`,
+      codePrefixTruncated: true,
+    });
+    expect(report.onChain.assetCodeBytes).toBe(500);
+    const serialized = formatChainJsonReport(report);
+    expect(serialized).not.toContain('60'.repeat(100));
+  });
+
+  test('empty eth_getCode result 0x fails CHAIN-008', async () => {
+    const mock = createMockRpc({ assetCode: { kind: 'result', value: '0x' } });
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    const finding = findingById(report, 'CHAIN-008');
+    expect(finding?.status).toBe('fail');
+    expect(finding?.message).toContain('没有合约代码');
+    expect(finding?.evidence).toMatchObject({ result: '0x', codeBytes: 0 });
+    expect(report.onChain.assetHasCode).toBe(false);
+    expect(report.onChain.assetCodeBytes).toBe(0);
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
+  });
+
+  test('JSON-RPC error, HTTP error or malformed eth_getCode results fail CHAIN-008', async () => {
+    const errorMock = createMockRpc({
+      assetCode: { kind: 'error', code: -32000, message: 'execution error' },
+    });
+    const errorReport = await checkChain({
+      rpcUrl: 'https://rpc.mock.invalid',
+      fetchImpl: errorMock.fetchImpl,
+    });
+    expect(findingById(errorReport, 'CHAIN-008')).toMatchObject({
+      status: 'fail',
+      evidence: { errorKind: 'json-rpc-error', rpcError: { code: -32000, message: 'execution error' } },
+    });
+    expect(findingById(errorReport, 'CHAIN-008')?.message).toContain('execution error');
+    expect(errorReport.onChain.assetHasCode).toBeNull();
+
+    const httpMock = createMockRpc({ assetCode: { kind: 'http', httpStatus: 503, body: 'down' } });
+    const httpReport = await checkChain({
+      rpcUrl: 'https://rpc.mock.invalid',
+      fetchImpl: httpMock.fetchImpl,
+    });
+    expect(findingById(httpReport, 'CHAIN-008')?.status).toBe('fail');
+    expect(findingById(httpReport, 'CHAIN-008')?.evidence).toMatchObject({
+      errorKind: 'http-error',
+      httpStatus: 503,
+    });
+
+    for (const value of ['0x123', '0xzz', '6080', 123, null]) {
+      const mock = createMockRpc({ assetCode: { kind: 'result', value } });
+      const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+      const finding = findingById(report, 'CHAIN-008');
+      expect(finding?.status).toBe('fail');
+      expect(finding?.message).toContain('格式非法');
+      expect(report.onChain.assetHasCode).toBeNull();
+    }
+  });
+});
+
+describe('CHAIN-009 EIP-1967 implementation slot (eth_getStorageAt)', () => {
+  test('zero slot passes as non-proxy and skips implementation eth_getCode', async () => {
+    const mock = createMockRpc();
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    const finding = findingById(report, 'CHAIN-009');
+    expect(finding?.status).toBe('pass');
+    expect(finding?.message).toContain('实现槽为零');
+    expect(finding?.evidence).toMatchObject({
+      method: 'eth_getStorageAt',
+      address: PIEUSD,
+      slot: EIP1967_IMPLEMENTATION_SLOT,
+      slotLabel: 'eip1967.proxy.implementation',
+      isEip1967Proxy: false,
+      implementation: null,
+    });
+    expect(report.onChain.proxy).toEqual({
+      isEip1967Proxy: false,
+      implementation: null,
+      implementationHasCode: null,
+      implementationCodeBytes: null,
+    });
+    expect(mock.requests.map((entry) => entry.raw.method)).toEqual([
+      'eth_chainId',
+      'eth_call',
+      'eth_call',
+      'eth_call',
+      'eth_call',
+      'eth_call',
+      'eth_getCode',
+      'eth_getStorageAt',
+    ]);
+    expect(report.rpc.contractCalls).toHaveLength(2);
+  });
+
+  test('non-zero slot with implementation bytecode passes and reports the implementation', async () => {
+    const mock = createMockRpc({
+      implementationSlot: { kind: 'result', value: slotWordForAddress(MOCK_IMPLEMENTATION) },
+    });
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    const finding = findingById(report, 'CHAIN-009');
+    expect(finding?.status).toBe('pass');
+    expect(finding?.message).toContain(MOCK_IMPLEMENTATION);
+    expect(finding?.evidence).toMatchObject({
+      method: 'eth_getStorageAt',
+      slot: EIP1967_IMPLEMENTATION_SLOT,
+      isEip1967Proxy: true,
+      implementation: MOCK_IMPLEMENTATION,
+      implementationHasCode: true,
+      implementationCodeBytes: (MOCK_IMPLEMENTATION_CODE.length - 2) / 2,
+      implementationCodePrefix: MOCK_IMPLEMENTATION_CODE.slice(0, 66),
+      implementationCodePrefixTruncated: true,
+      implementationCall: {
+        method: 'eth_getCode',
+        label: 'eth_getCode(implementation)',
+        httpStatus: 200,
+        bodyTruncated: false,
+        errorKind: 'ok',
+      },
+    });
+    expect(report.onChain.proxy).toEqual({
+      isEip1967Proxy: true,
+      implementation: MOCK_IMPLEMENTATION,
+      implementationHasCode: true,
+      implementationCodeBytes: (MOCK_IMPLEMENTATION_CODE.length - 2) / 2,
+    });
+    expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
+    expect(mock.requests).toHaveLength(9);
+    expect(mock.requests[8].raw).toEqual({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'eth_getCode',
+      params: [MOCK_IMPLEMENTATION, 'latest'],
+    });
+    expect(report.rpc.contractCalls.map((call) => call.label)).toEqual([
+      'eth_getCode(asset)',
+      'eth_getStorageAt(EIP-1967 implementation)',
+      'eth_getCode(implementation)',
+    ]);
+  });
+
+  test('upper-case hex in the slot is normalized to a lowercase implementation address', async () => {
+    const upper = `0x${'00'.repeat(12)}${MOCK_IMPLEMENTATION.slice(2).toUpperCase()}`;
+    const mock = createMockRpc({ implementationSlot: { kind: 'result', value: upper } });
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    expect(findingById(report, 'CHAIN-009')?.status).toBe('pass');
+    expect(report.onChain.proxy.implementation).toBe(MOCK_IMPLEMENTATION);
+  });
+
+  test('non-zero slot whose implementation has no code fails CHAIN-009', async () => {
+    const mock = createMockRpc({
+      implementationSlot: { kind: 'result', value: slotWordForAddress(MOCK_IMPLEMENTATION) },
+      implementationCode: { kind: 'result', value: '0x' },
+    });
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    const finding = findingById(report, 'CHAIN-009');
+    expect(finding?.status).toBe('fail');
+    expect(finding?.message).toContain('没有合约代码');
+    expect(finding?.evidence).toMatchObject({
+      isEip1967Proxy: true,
+      implementation: MOCK_IMPLEMENTATION,
+      implementationHasCode: false,
+      implementationCodeBytes: 0,
+    });
+    expect(report.onChain.proxy).toEqual({
+      isEip1967Proxy: true,
+      implementation: MOCK_IMPLEMENTATION,
+      implementationHasCode: false,
+      implementationCodeBytes: 0,
+    });
+    expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
+  });
+
+  test('implementation eth_getCode JSON-RPC error or malformed result fails CHAIN-009', async () => {
+    const errorMock = createMockRpc({
+      implementationSlot: { kind: 'result', value: slotWordForAddress(MOCK_IMPLEMENTATION) },
+      implementationCode: { kind: 'error', code: -32000, message: 'node failure' },
+    });
+    const errorReport = await checkChain({
+      rpcUrl: 'https://rpc.mock.invalid',
+      fetchImpl: errorMock.fetchImpl,
+    });
+    expect(findingById(errorReport, 'CHAIN-009')?.status).toBe('fail');
+    expect(findingById(errorReport, 'CHAIN-009')?.message).toContain('读取其代码失败');
+    expect(errorReport.onChain.proxy.implementationHasCode).toBeNull();
+
+    const malformedMock = createMockRpc({
+      implementationSlot: { kind: 'result', value: slotWordForAddress(MOCK_IMPLEMENTATION) },
+      implementationCode: { kind: 'result', value: '0x123' },
+    });
+    const malformedReport = await checkChain({
+      rpcUrl: 'https://rpc.mock.invalid',
+      fetchImpl: malformedMock.fetchImpl,
+    });
+    expect(findingById(malformedReport, 'CHAIN-009')?.status).toBe('fail');
+    expect(findingById(malformedReport, 'CHAIN-009')?.message).toContain('格式非法');
+    expect(malformedReport.onChain.proxy.implementationHasCode).toBeNull();
+  });
+
+  test('eth_getStorageAt JSON-RPC error or HTTP failure is a warning (proxy detection unavailable)', async () => {
+    const rpcErrorMock = createMockRpc({
+      implementationSlot: { kind: 'error', code: -32601, message: 'method not found' },
+    });
+    const rpcErrorReport = await checkChain({
+      rpcUrl: 'https://rpc.mock.invalid',
+      fetchImpl: rpcErrorMock.fetchImpl,
+    });
+    const finding = findingById(rpcErrorReport, 'CHAIN-009');
+    expect(finding?.status).toBe('warn');
+    expect(finding?.message).toContain('无法检测');
+    expect(finding?.evidence).toMatchObject({
+      errorKind: 'json-rpc-error',
+      rpcError: { code: -32601, message: 'method not found' },
+    });
+    expect(rpcErrorReport.onChain.proxy).toEqual({
+      isEip1967Proxy: null,
+      implementation: null,
+      implementationHasCode: null,
+      implementationCodeBytes: null,
+    });
+    expect(rpcErrorReport.summary).toEqual({ pass: 8, warn: 1, fail: 0, total: 9, verdict: 'pass' });
+
+    const httpMock = createMockRpc({
+      implementationSlot: { kind: 'http', httpStatus: 503, body: 'unavailable' },
+    });
+    const httpReport = await checkChain({
+      rpcUrl: 'https://rpc.mock.invalid',
+      fetchImpl: httpMock.fetchImpl,
+    });
+    expect(findingById(httpReport, 'CHAIN-009')?.status).toBe('warn');
+    expect(findingById(httpReport, 'CHAIN-009')?.evidence).toMatchObject({ errorKind: 'http-error' });
+    expect(httpReport.summary).toEqual({ pass: 8, warn: 1, fail: 0, total: 9, verdict: 'pass' });
+  });
+
+  test('malformed slot values fail CHAIN-009 without issuing implementation eth_getCode', async () => {
+    const malformedValues: unknown[] = [
+      '0x',
+      '0x1234',
+      '0xzz',
+      `0x01${'00'.repeat(11)}${'11'.repeat(20)}`,
+      `0x${'ff'.repeat(32)}`,
+      123,
+      null,
+    ];
+    for (const value of malformedValues) {
+      const mock = createMockRpc({
+        implementationSlot: { kind: 'result', value },
+      });
+      const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+      const finding = findingById(report, 'CHAIN-009');
+      expect(finding?.status).toBe('fail');
+      expect(finding?.message).toContain('非法');
+      expect(report.onChain.proxy.isEip1967Proxy).toBeNull();
+      expect(report.onChain.proxy.implementation).toBeNull();
+      expect(mock.requests).toHaveLength(8);
+      expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
+    }
+  });
+
+  test('CHAIN-001 failure marks CHAIN-008/009 notEvaluated and issues no extra RPC calls', async () => {
+    const mock = createMockRpc({ chainId: { kind: 'error', code: -32005, message: 'limit exceeded' } });
+    const report = await checkChain({ rpcUrl: 'https://rpc.mock.invalid', fetchImpl: mock.fetchImpl });
+    expect(mock.requests).toHaveLength(1);
+    expect(report.notEvaluated.map((item) => item.id)).toEqual([
+      'CHAIN-002',
+      'CHAIN-003',
+      'CHAIN-004',
+      'CHAIN-005',
+      'CHAIN-006',
+      'CHAIN-007',
+      'CHAIN-008',
+      'CHAIN-009',
+    ]);
+    expect(report.onChain.assetHasCode).toBeNull();
+    expect(report.onChain.proxy.isEip1967Proxy).toBeNull();
+    expect(report.rpc.contractCalls).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Report formatting
 // ---------------------------------------------------------------------------
@@ -888,15 +1352,23 @@ describe('chain report formatting', () => {
     expect(human).toContain('eip155:2368 · testnet · 配置 chainId 2368');
     expect(human).toContain('RPC       : https://rpc.mock.invalid');
     expect(human).toContain(`资产合约  : ${PIEUSD}`);
-    expect(human).toContain('eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200）');
+    expect(human).toContain(
+      'eth_chainId HTTP 200 · 5 次 eth_call（HTTP 200） · eth_getCode ×1 + eth_getStorageAt ×1（HTTP 200）',
+    );
     expect(human).toContain('name="pieUSD"');
     expect(human).toContain('version="1"');
     expect(human).toContain('decimals=18');
     expect(human).toContain('symbol="pieUSD"');
     expect(human).toContain(`DOMAIN_SEPARATOR=${expectedDomainSeparator('eip155:2368')}`);
-    expect(human).toContain('PASS — 7 pass / 0 warn / 0 fail');
-    expect(human).toContain('只读 JSON-RPC（eth_chainId 与 eth_call）；不签名、不广播交易');
+    expect(human).toContain('PASS — 9 pass / 0 warn / 0 fail');
+    expect(human).toContain(
+      '只读 JSON-RPC（eth_chainId、eth_call、eth_getCode 与 eth_getStorageAt）；不签名、不广播交易',
+    );
+    expect(human).toContain(`资产代码  : 有合约代码（${(MOCK_ASSET_CODE.length - 2) / 2} 字节`);
+    expect(human).toContain('EIP-1967  : 非 EIP-1967 代理（实现槽为零）');
     expect(human).toContain('[PASS] CHAIN-006');
+    expect(human).toContain('[PASS] CHAIN-008');
+    expect(human).toContain('[PASS] CHAIN-009');
     expect(human).not.toContain('未评估');
 
     const parsed = JSON.parse(formatChainJsonReport(report));
@@ -914,9 +1386,17 @@ describe('chain report formatting', () => {
     });
     expect(parsed.rpc.chainId.httpStatus).toBe(200);
     expect(parsed.rpc.tokenCalls).toHaveLength(5);
+    expect(parsed.rpc.contractCalls).toHaveLength(2);
     expect(parsed.onChain.expectedDomainSeparator).toBe(expectedDomainSeparator('eip155:2368'));
+    expect(parsed.onChain.assetHasCode).toBe(true);
+    expect(parsed.onChain.proxy).toEqual({
+      isEip1967Proxy: false,
+      implementation: null,
+      implementationHasCode: null,
+      implementationCodeBytes: null,
+    });
     expect(parsed.summary.verdict).toBe('pass');
-    expect(parsed.findings).toHaveLength(7);
+    expect(parsed.findings).toHaveLength(9);
     expect(parsed.notEvaluated).toEqual([]);
   });
 
@@ -927,7 +1407,7 @@ describe('chain report formatting', () => {
       fetchImpl: warnMock.fetchImpl,
     });
     const warnHuman = formatChainHumanReport(warnReport);
-    expect(warnHuman).toContain('PASS — 6 pass / 1 warn / 0 fail');
+    expect(warnHuman).toContain('PASS — 8 pass / 1 warn / 0 fail');
     expect(warnHuman).toContain('version=—');
     expect(warnHuman).toContain('[WARN] CHAIN-004');
     expect(warnHuman).toContain('version() 调用返回 JSON-RPC 错误');
@@ -992,7 +1472,9 @@ describe('CLI chain-check command (local mock JSON-RPC server only)', () => {
       const human = await runCli(['chain-check', '--rpc', rpcUrl]);
       expect(human.exitCode).toBe(0);
       expect(human.stdout).toContain('x402-doctor v0.1.0 — Kite 链上只读核验');
-      expect(human.stdout).toContain('PASS — 7 pass / 0 warn / 0 fail');
+      expect(human.stdout).toContain('PASS — 9 pass / 0 warn / 0 fail');
+      expect(human.stdout).toContain('资产代码  : 有合约代码');
+      expect(human.stdout).toContain('EIP-1967  : 非 EIP-1967 代理（实现槽为零）');
       expect(human.stdout).toContain(`RPC       : ${rpcUrl}`);
       expect(human.stdout).toContain('[PASS] CHAIN-006');
 
@@ -1001,9 +1483,14 @@ describe('CLI chain-check command (local mock JSON-RPC server only)', () => {
       const report = JSON.parse(json.stdout);
       expect(report.target.network).toBe('eip155:2368');
       expect(report.target.rpcUrl).toBe(rpcUrl);
-      expect(report.summary).toEqual({ pass: 7, warn: 0, fail: 0, total: 7, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
       expect(report.scope.transactionsBroadcast).toBe(false);
       expect(report.onChain.domainSeparator).toBe(expectedDomainSeparator('eip155:2368'));
+      expect(report.onChain.assetHasCode).toBe(true);
+      expect(report.onChain.assetCodeBytes).toBe((MOCK_ASSET_CODE.length - 2) / 2);
+      expect(report.onChain.proxy.isEip1967Proxy).toBe(false);
+      expect(report.findings.find((item: any) => item.id === 'CHAIN-008').status).toBe('pass');
+      expect(report.findings.find((item: any) => item.id === 'CHAIN-009').status).toBe('pass');
     });
   });
 
@@ -1019,7 +1506,7 @@ describe('CLI chain-check command (local mock JSON-RPC server only)', () => {
         rpcUrl,
         asset: USDCE,
       });
-      expect(report.summary).toEqual({ pass: 7, warn: 0, fail: 0, total: 7, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
 
       const alias = await runCli(['chain-check', '--network', 'eip155:2366', '--rpc', rpcUrl]);
       expect(alias.exitCode).toBe(0);
@@ -1031,7 +1518,7 @@ describe('CLI chain-check command (local mock JSON-RPC server only)', () => {
     await withMockRpcServer({ chainId: { kind: 'result', value: '0x1' } }, async (rpcUrl) => {
       const human = await runCli(['chain-check', '--rpc', rpcUrl]);
       expect(human.exitCode).toBe(1);
-      expect(human.stdout).toContain('FAIL — 6 pass / 0 warn / 1 fail');
+      expect(human.stdout).toContain('FAIL — 8 pass / 0 warn / 1 fail');
       expect(human.stdout).toContain('[FAIL] CHAIN-002');
 
       const json = await runCli(['chain-check', '--rpc', rpcUrl, '--format', 'json']);
@@ -1047,7 +1534,7 @@ describe('CLI chain-check command (local mock JSON-RPC server only)', () => {
       const warn = await runCli(['chain-check', '--rpc', rpcUrl, '--format', 'json']);
       expect(warn.exitCode).toBe(0);
       const report = JSON.parse(warn.stdout);
-      expect(report.summary).toEqual({ pass: 6, warn: 1, fail: 0, total: 7, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 8, warn: 1, fail: 0, total: 9, verdict: 'pass' });
       expect(report.findings.find((item: any) => item.id === 'CHAIN-004').status).toBe('warn');
     });
   });
@@ -1104,13 +1591,101 @@ describe('CLI chain-check command (local mock JSON-RPC server only)', () => {
     expect(JSON.parse(unreachable.stdout).error.code).toBe('FETCH_FAILED');
   });
 
+  test('CLI human/JSON output includes asset code and EIP-1967 proxy fields', async () => {
+    await withMockRpcServer(
+      { implementationSlot: { kind: 'result', value: slotWordForAddress(MOCK_IMPLEMENTATION) } },
+      async (rpcUrl) => {
+        const human = await runCli(['chain-check', '--rpc', rpcUrl]);
+        expect(human.exitCode).toBe(0);
+        expect(human.stdout).toContain('PASS — 9 pass / 0 warn / 0 fail');
+        expect(human.stdout).toContain('资产代码  : 有合约代码');
+        expect(human.stdout).toContain(
+          `EIP-1967  : 代理 → implementation=${MOCK_IMPLEMENTATION}（有代码（${
+            (MOCK_IMPLEMENTATION_CODE.length - 2) / 2
+          } 字节））`,
+        );
+        expect(human.stdout).toContain('eth_getCode ×2 + eth_getStorageAt ×1（HTTP 200）');
+        expect(human.stdout).toContain('[PASS] CHAIN-009');
+
+        const json = await runCli(['chain-check', '--rpc', rpcUrl, '--format', 'json']);
+        expect(json.exitCode).toBe(0);
+        const report = JSON.parse(json.stdout);
+        expect(report.onChain.assetHasCode).toBe(true);
+        expect(report.onChain.proxy).toEqual({
+          isEip1967Proxy: true,
+          implementation: MOCK_IMPLEMENTATION,
+          implementationHasCode: true,
+          implementationCodeBytes: (MOCK_IMPLEMENTATION_CODE.length - 2) / 2,
+        });
+        expect(report.rpc.contractCalls).toHaveLength(3);
+        expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
+      },
+    );
+  });
+
+  test('CLI exits 0 when CHAIN-009 is only a warning (eth_getStorageAt JSON-RPC error)', async () => {
+    await withMockRpcServer(
+      { implementationSlot: { kind: 'error', code: -32601, message: 'method not found' } },
+      async (rpcUrl) => {
+        const human = await runCli(['chain-check', '--rpc', rpcUrl]);
+        expect(human.exitCode).toBe(0);
+        expect(human.stdout).toContain('PASS — 8 pass / 1 warn / 0 fail');
+        expect(human.stdout).toContain('[WARN] CHAIN-009');
+        expect(human.stdout).toContain('EIP-1967  : 未检测');
+
+        const json = await runCli(['chain-check', '--rpc', rpcUrl, '--format', 'json']);
+        expect(json.exitCode).toBe(0);
+        const report = JSON.parse(json.stdout);
+        expect(report.summary).toEqual({ pass: 8, warn: 1, fail: 0, total: 9, verdict: 'pass' });
+        expect(report.onChain.proxy.isEip1967Proxy).toBeNull();
+      },
+    );
+  });
+
+  test('CLI exits 1 when CHAIN-008 finds no asset code or CHAIN-009 finds no implementation code', async () => {
+    await withMockRpcServer({ assetCode: { kind: 'result', value: '0x' } }, async (rpcUrl) => {
+      const human = await runCli(['chain-check', '--rpc', rpcUrl]);
+      expect(human.exitCode).toBe(1);
+      expect(human.stdout).toContain('FAIL — 8 pass / 0 warn / 1 fail');
+      expect(human.stdout).toContain('[FAIL] CHAIN-008');
+      expect(human.stdout).toContain('资产代码  : 无合约代码');
+    });
+
+    await withMockRpcServer(
+      {
+        implementationSlot: { kind: 'result', value: slotWordForAddress(MOCK_IMPLEMENTATION) },
+        implementationCode: { kind: 'result', value: '0x' },
+      },
+      async (rpcUrl) => {
+        const json = await runCli(['chain-check', '--rpc', rpcUrl, '--format', 'json']);
+        expect(json.exitCode).toBe(1);
+        const report = JSON.parse(json.stdout);
+        expect(report.summary).toEqual({ pass: 8, warn: 0, fail: 1, total: 9, verdict: 'fail' });
+        expect(report.findings.find((item: any) => item.id === 'CHAIN-009').status).toBe('fail');
+        expect(report.onChain.proxy.implementationHasCode).toBe(false);
+      },
+    );
+  });
+
   test('help lists chain-check, its CHAIN rules and the read-only disclaimer', async () => {
     const help = await runCli(['chain-check', '--help']);
     expect(help.exitCode).toBe(0);
-    for (const id of ['CHAIN-001', 'CHAIN-002', 'CHAIN-003', 'CHAIN-004', 'CHAIN-005', 'CHAIN-006', 'CHAIN-007']) {
+    for (const id of [
+      'CHAIN-001',
+      'CHAIN-002',
+      'CHAIN-003',
+      'CHAIN-004',
+      'CHAIN-005',
+      'CHAIN-006',
+      'CHAIN-007',
+      'CHAIN-008',
+      'CHAIN-009',
+    ]) {
       expect(help.stdout).toContain(id);
     }
     expect(help.stdout).toContain('READ-ONLY JSON-RPC');
+    expect(help.stdout).toContain('eth_getCode');
+    expect(help.stdout).toContain('eth_getStorageAt');
     expect(help.stdout).toContain('never signs');
     expect(help.stdout).toContain('never broadcasts');
     expect(help.stdout).toContain('https://rpc-testnet.gokite.ai');
