@@ -1,6 +1,6 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-21（`chain-check` 新增只读 `eth_getCode` / `eth_getStorageAt` 检查 `CHAIN-008` / `CHAIN-009`，新增 2026-12-21 真实只读链上核验记录 §2.7（testnet/mainnet 资产均有合约代码、EIP-1967 实现槽为零）；本地离线测试 360 pass / 15 files；此前的 v1 mock、`scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5/§2.6，真实外部只读核验 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录保留；CI 托管 runner 最新记录见 §4.3）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-21（`chain-check` 新增只读 `eth_getCode` / `eth_getStorageAt` 检查 `CHAIN-008` / `CHAIN-009`，新增 2026-12-21 真实只读链上核验记录 §2.7（testnet/mainnet 资产均有合约代码、EIP-1967 实现槽为零）；本地离线测试 360 pass / 15 files；此前的 v1 mock、`scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5/§2.6，真实外部只读核验 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录保留；2026-12-21 push 的 CI run [50713278662](https://github.com/Zymonody7/x402-doctor/actions/runs/50713278662) 已通过（360 pass / 15 files，headSha `ff9e5d8`）；此前 2026-12-20 CI run [50563334084](https://github.com/Zymonody7/x402-doctor/actions/runs/50563334084) 通过（342 pass / 15 files））。
 
 ## 1. 开发与核对方式
 
@@ -202,6 +202,7 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 - 测试网 pieUSD 的 `version()` revert 与 2026-12-18 观测一致，`CHAIN-004` 仍为 warn；`DOMAIN_SEPARATOR()` 仍与本地 `version = "1"` 计算一致。
 - 本次只读核验覆盖：`eth_getCode(asset)` 合约存在性与字节码长度/前缀、`eth_getStorageAt` EIP-1967 实现槽为零的判定。未覆盖/未验证：非零实现槽 → implementation 地址 `eth_getCode` 的真实链上分支（仅离线 mock 测试）、合约源码与代理升级状态、其他代理标准、余额/allowance、EIP-3009 `transferWithAuthorization` 链上可执行性（需要签名/交易，本次明确不做）、真实支付/结算、`kpass`、外部密码学审计。
 - 结果是 2026-12-21 对公共 RPC 的一次时间点观测（`latest`）；未独立验证 RPC 运营方或节点软件的可信度，也不保证未来状态不变。
+- **CI 托管 runner 记录（2026-12-21，`chain-check` 提交 `192f81b`/`a68151b`/`ff9e5d8`）**：推送到 `origin main` 后，GitHub Actions run [50713278662](https://github.com/Zymonody7/x402-doctor/actions/runs/50713278662) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过：`bun test` **360 pass / 0 fail**（2343 expect() calls，15 files，5.44s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped。该 runner 记录仅证明离线测试与示例 manifest 校验在托管环境通过，不代表任何真实链上结算。
 
 ## 3. 协议约定与依据等级
 
@@ -264,7 +265,7 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未对接任何真实 x402 v1 卖方或真实 facilitator 验证 `/v1/weather-v1` 的互操作性；`X-PAYMENT-RESPONSE` 字段形状与 v1 CORS Expose-Headers 选择是本地 mock 约定；v1 结算同样是本地合成 hash，未上链。
 - 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
-- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已四次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）、2026-12-19 run 50502783037（316 pass + `check-manifest`）与 2026-12-20 run 50563334084（342 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
+- 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已五次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）、2026-12-19 run 50502783037（316 pass + `check-manifest`）、2026-12-20 run 50563334084（342 pass + `check-manifest`）与 2026-12-21 run 50713278662（360 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
 - `X402-018/019` 的判定是本地启发式建议，不是官方 x402 规范；未在真实浏览器、真实跨域 payer 或 CDN/反向代理环境中验证，也未对真实已部署卖方或官方模板回测这两条规则（§2.5）。
 - 默认公共 RPC 结果只代表 2026-12-18 与 2026-12-21 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
