@@ -93,7 +93,7 @@ FACILITATOR OPTIONS (READ-ONLY LIVE CHECK — single GET /supported)
   --timeout <ms>           request timeout (default 8000)
   --config <file>          JSON config overrides (chains, supportedSchemes)
 
-CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId + eth_call only)
+CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId/eth_call/eth_getCode/eth_getStorageAt only)
   --network <net>          eip155:2368 (default, testnet/pieUSD) or eip155:2366
                            (mainnet/USDC.e); aliases: testnet, mainnet
   --rpc <url>              JSON-RPC endpoint override (defaults: testnet
@@ -115,8 +115,9 @@ SCOPE
   (never sends payment credentials, calls /verify or /settle, signs or
   broadcasts); it proves nothing about on-chain settlement.
   Explicit facilitator (single GET /supported) and chain-check (read-only
-  JSON-RPC eth_chainId/eth_call) contact external hosts; neither signs,
-  broadcasts, nor mutates chain state, and neither proves on-chain settlement.
+  JSON-RPC eth_chainId/eth_call/eth_getCode/eth_getStorageAt) contact external
+  hosts; neither signs, broadcasts, nor mutates chain state, and neither
+  proves on-chain settlement.
   PAYMENT-RESPONSE is shape-checked; mock settlement responses carry
   mock:true / simulated:true and prove nothing about on-chain settlement.
 `;
@@ -225,8 +226,9 @@ Examples:
 
 const CHAIN_CHECK_HELP = `x402-doctor chain-check [options]
 
-Performs READ-ONLY JSON-RPC calls (eth_chainId and eth_call) against a Kite
-RPC endpoint and checks the configured settlement token contract:
+Performs READ-ONLY JSON-RPC calls (eth_chainId, eth_call, eth_getCode and
+eth_getStorageAt) against a Kite RPC endpoint and checks the configured
+settlement token contract:
 
   CHAIN-001  RPC reachable; eth_chainId returns a valid JSON-RPC 2.0 result
   CHAIN-002  eth_chainId matches the configured chain ID (2368 / 2366)
@@ -237,6 +239,11 @@ RPC endpoint and checks the configured settlement token contract:
   CHAIN-006  on-chain DOMAIN_SEPARATOR() equals the locally computed EIP-712
              domain separator for name/version/chainId/verifyingContract=asset
   CHAIN-007  token symbol() matches the configured symbol (warning only)
+  CHAIN-008  asset address has contract bytecode (eth_getCode; empty 0x fails)
+  CHAIN-009  EIP-1967 implementation slot (eth_getStorageAt): zero slot = not a
+             proxy (pass); non-zero slot = implementation address, whose
+             eth_getCode must be non-empty (else fail); JSON-RPC/RPC failure
+             reading the slot is a warning (proxy detection unavailable)
 
   --network <net>          testnet/eip155:2368 (default, pieUSD) or
                            mainnet/eip155:2366 (USDC.e)
@@ -247,8 +254,9 @@ RPC endpoint and checks the configured settlement token contract:
   --timeout <ms>           per-request timeout (default 8000)
   --config <file>          JSON config overrides (chains, ...)
 
-This command only sends eth_chainId and eth_call (latest) toward the token
-contract. It never signs, never sends credentials, never broadcasts
+This command only sends eth_chainId, eth_call (latest), eth_getCode and
+eth_getStorageAt (latest) toward the token contract / its EIP-1967
+implementation slot. It never signs, never sends credentials, never broadcasts
 transactions, and proves nothing about payment settlement.
 
 Examples:

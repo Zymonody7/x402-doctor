@@ -1,11 +1,13 @@
 /**
  * Read-only on-chain verification for a configured Kite settlement asset.
  *
- * This module talks to a JSON-RPC endpoint using only `eth_chainId` and
- * `eth_call` (ERC-20 `name()`, `version()`, `decimals()`, `symbol()` and
- * EIP-3009/EIP-2612 `DOMAIN_SEPARATOR()`). It never signs, never sends a
- * transaction, sends no credentials, and does not prove payment settlement or
- * token balances. Automated tests use local mocks or injected fetch only.
+ * This module talks to a JSON-RPC endpoint using only the read-only methods
+ * `eth_chainId`, `eth_call` (ERC-20 `name()`, `version()`, `decimals()`,
+ * `symbol()` and EIP-3009/EIP-2612 `DOMAIN_SEPARATOR()`), `eth_getCode`
+ * (asset / EIP-1967 implementation bytecode presence) and `eth_getStorageAt`
+ * (EIP-1967 implementation slot). It never signs, never sends a transaction,
+ * sends no credentials, and does not prove payment settlement or token
+ * balances. Automated tests use local mocks or injected fetch only.
  *
  * Default RPC URLs come from the public `gokite-ai/kite-x402-services`
  * Express template (`templates/typescript-express/src/kite.ts`):
@@ -26,6 +28,15 @@ export const DEFAULT_RPC_URLS: Record<KiteNetwork, string> = {
 
 /** `chain-check` defaults to Kite testnet (pieUSD, eip155:2368). */
 export const DEFAULT_CHAIN_CHECK_NETWORK: KiteNetwork = 'eip155:2368';
+
+/**
+ * EIP-1967 implementation slot:
+ *   keccak256("eip1967.proxy.implementation") - 1 (mod 2^256)
+ *   = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc
+ * Pinned by a keccak256 consistency test in tests/chain-check.test.ts.
+ */
+export const EIP1967_IMPLEMENTATION_SLOT =
+  '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
 
 /** Function selectors (first 4 bytes of keccak256 of the canonical signature). */
 export const ERC20_CALL_SELECTORS = {
@@ -50,8 +61,10 @@ export type AbiDecodeResult<T> =
     }
   | { ok: false; error: string };
 
+export type ChainRpcMethod = 'eth_chainId' | 'eth_call' | 'eth_getCode' | 'eth_getStorageAt';
+
 export interface RpcCallStatus {
-  method: 'eth_chainId' | 'eth_call';
+  method: ChainRpcMethod;
   label: string;
   selector: string | null;
   httpStatus: number | null;
@@ -78,6 +91,16 @@ export interface ChainSummary {
   verdict: 'pass' | 'fail';
 }
 
+export interface ChainProxySummary {
+  /** true: non-zero EIP-1967 implementation slot; false: zero slot; null: not determined. */
+  isEip1967Proxy: boolean | null;
+  /** Lowercase 0x-prefixed 20-byte implementation address when the slot is non-zero. */
+  implementation: string | null;
+  /** Whether eth_getCode(implementation) returned non-empty bytecode. */
+  implementationHasCode: boolean | null;
+  implementationCodeBytes: number | null;
+}
+
 export interface ChainOnChainSummary {
   chainId: number | null;
   chainIdHex: string | null;
@@ -87,6 +110,9 @@ export interface ChainOnChainSummary {
   symbol: string | null;
   domainSeparator: string | null;
   expectedDomainSeparator: string;
+  assetHasCode: boolean | null;
+  assetCodeBytes: number | null;
+  proxy: ChainProxySummary;
 }
 
 export interface ChainCheckReport {
@@ -111,6 +137,7 @@ export interface ChainCheckReport {
   rpc: {
     chainId: RpcCallStatus;
     tokenCalls: RpcCallStatus[];
+    contractCalls: RpcCallStatus[];
   };
   onChain: ChainOnChainSummary;
   findings: ChainFinding[];
@@ -330,6 +357,70 @@ export function parseHexQuantity(
   return { ok: true, value: Number(parsed), hex: value };
 }
 
+export type CodeResult =
+  | { ok: true; hasCode: boolean; codeBytes: number; codePrefix: string; codePrefixTruncated: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Parse an `eth_getCode` result. Only the byte count and the first 32 bytes
+ * (64 hex chars) are surfaced so huge contracts never bloat the report.
+ */
+export function parseCodeResult(value: unknown): CodeResult {
+  if (typeof value !== 'string') {
+    return { ok: false, error: '返回值不是字符串' };
+  }
+  if (!value.startsWith('0x')) {
+    return { ok: false, error: '返回值缺少 0x 前缀' };
+  }
+  if (!/^0x[0-9a-fA-F]*$/.test(value)) {
+    return { ok: false, error: '返回值包含非十六进制字符' };
+  }
+  if (value.length % 2 !== 0) {
+    return { ok: false, error: '返回值十六进制长度为奇数' };
+  }
+  const codeBytes = (value.length - 2) / 2;
+  if (codeBytes === 0) {
+    return { ok: true, hasCode: false, codeBytes: 0, codePrefix: '0x', codePrefixTruncated: false };
+  }
+  const prefixHex = value.slice(0, 2 + 64);
+  return {
+    ok: true,
+    hasCode: true,
+    codeBytes,
+    codePrefix: prefixHex.toLowerCase(),
+    codePrefixTruncated: value.length > 2 + 64,
+  };
+}
+
+export type StorageSlotResult =
+  | { ok: true; isZero: boolean; address: string | null }
+  | { ok: false; error: string };
+
+/**
+ * Parse an `eth_getStorageAt` result for the EIP-1967 implementation slot.
+ * Expects a 32-byte word; zero means "not an EIP-1967 proxy / unset", any
+ * non-zero word must be a left-padded 20-byte address (upper 12 bytes zero).
+ */
+export function parseEip1967ImplementationSlot(value: unknown): StorageSlotResult {
+  if (typeof value !== 'string') {
+    return { ok: false, error: '返回值不是字符串' };
+  }
+  if (!/^0x[0-9a-fA-F]{64}$/.test(value)) {
+    return {
+      ok: false,
+      error: `槽值不是 32 字节 0x 十六进制（实际长度 ${value.length} 字符）`,
+    };
+  }
+  const body = value.slice(2);
+  if (/^0+$/.test(body)) {
+    return { ok: true, isZero: true, address: null };
+  }
+  if (/[^0]/.test(body.slice(0, 24))) {
+    return { ok: false, error: '槽值高 12 字节非零，不是合法的左填充地址' };
+  }
+  return { ok: true, isZero: false, address: `0x${body.slice(24).toLowerCase()}` };
+}
+
 async function readBodyLimited(
   response: Response,
   maxBytes: number,
@@ -452,7 +543,7 @@ function describeOutcome(outcome: RpcOutcome): string {
 async function performRpcCall(args: {
   url: string;
   id: number;
-  method: 'eth_chainId' | 'eth_call';
+  method: ChainRpcMethod;
   label: string;
   selector: string | null;
   params: unknown[];
@@ -609,25 +700,46 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
     symbol: null,
     domainSeparator: null,
     expectedDomainSeparator,
+    assetHasCode: null,
+    assetCodeBytes: null,
+    proxy: {
+      isEip1967Proxy: null,
+      implementation: null,
+      implementationHasCode: null,
+      implementationCodeBytes: null,
+    },
   };
   const findings: ChainFinding[] = [];
   const notEvaluated: Array<{ id: string; reason: string }> = [];
   const tokenCalls: RpcCallStatus[] = [];
+  const contractCalls: RpcCallStatus[] = [];
   let requestId = 1;
 
+  // Shared read-only JSON-RPC helper: same fetch/timeout/body-limit/JSON-RPC
+  // envelope handling for eth_chainId, eth_call, eth_getCode and eth_getStorageAt.
+  const callRpc = (
+    method: ChainRpcMethod,
+    label: string,
+    selector: string | null,
+    params: unknown[],
+  ): Promise<EthCallOutcome> => {
+    const pending = performRpcCall({
+      url: rpcUrl,
+      id: requestId,
+      method,
+      label,
+      selector,
+      params,
+      timeoutMs,
+      maxBodyBytes,
+      fetchImpl,
+    });
+    requestId += 1;
+    return pending;
+  };
+
   // --- eth_chainId -------------------------------------------------------
-  const chainCall = await performRpcCall({
-    url: rpcUrl,
-    id: requestId,
-    method: 'eth_chainId',
-    label: 'eth_chainId',
-    selector: null,
-    params: [],
-    timeoutMs,
-    maxBodyBytes,
-    fetchImpl,
-  });
-  requestId += 1;
+  const chainCall = await callRpc('eth_chainId', 'eth_chainId', null, []);
   const chainOutcome = chainCall.outcome;
   let chainParseError: string | null = null;
   if (chainOutcome.kind === 'ok') {
@@ -692,7 +804,16 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
         evidence,
       ),
     );
-    for (const id of ['CHAIN-002', 'CHAIN-003', 'CHAIN-004', 'CHAIN-005', 'CHAIN-006', 'CHAIN-007']) {
+    for (const id of [
+      'CHAIN-002',
+      'CHAIN-003',
+      'CHAIN-004',
+      'CHAIN-005',
+      'CHAIN-006',
+      'CHAIN-007',
+      'CHAIN-008',
+      'CHAIN-009',
+    ]) {
       notEvaluated.push({ id, reason: 'eth_chainId 未返回合法结果，无法继续链上核验' });
     }
     return {
@@ -711,7 +832,7 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
         onChainSettlementVerified: false,
         transactionsBroadcast: false,
       },
-      rpc: { chainId: chainCall.status, tokenCalls },
+      rpc: { chainId: chainCall.status, tokenCalls, contractCalls },
       onChain,
       findings,
       notEvaluated,
@@ -763,18 +884,10 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
 
   const calls = {} as Record<(typeof callSpecs)[number]['key'], EthCallOutcome>;
   for (const spec of callSpecs) {
-    const call = await performRpcCall({
-      url: rpcUrl,
-      id: requestId,
-      method: 'eth_call',
-      label: spec.label,
-      selector: spec.selector,
-      params: [{ to: chainConfig.asset, data: spec.selector }, 'latest'],
-      timeoutMs,
-      maxBodyBytes,
-      fetchImpl,
-    });
-    requestId += 1;
+    const call = await callRpc('eth_call', spec.label, spec.selector, [
+      { to: chainConfig.asset, data: spec.selector },
+      'latest',
+    ]);
     calls[spec.key] = call;
     tokenCalls.push(call.status);
   }
@@ -1142,6 +1255,237 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
     }
   }
 
+
+  // --- CHAIN-008: asset contract has code (eth_getCode) ------------------
+  {
+    const assetCodeCall = await callRpc('eth_getCode', 'eth_getCode(asset)', null, [
+      chainConfig.asset,
+      'latest',
+    ]);
+    contractCalls.push(assetCodeCall.status);
+    const callOutcome = assetCodeCall.outcome;
+    const baseEvidence = {
+      method: 'eth_getCode',
+      address: chainConfig.asset,
+      blockTag: 'latest',
+      httpStatus: assetCodeCall.status.httpStatus,
+      bodyTruncated: assetCodeCall.status.bodyTruncated,
+      errorKind: callOutcome.kind,
+    };
+    const title = '资产地址存在合约代码（eth_getCode）';
+    if (callOutcome.kind !== 'ok') {
+      findings.push(
+        finding('CHAIN-008', 'fail', title, `eth_getCode 调用失败：${describeOutcome(callOutcome)}`, {
+          ...baseEvidence,
+          ...(callOutcome.kind === 'json-rpc-error'
+            ? { rpcError: { code: callOutcome.code, message: callOutcome.message } }
+            : {}),
+        }),
+      );
+    } else {
+      const parsed = parseCodeResult(callOutcome.result);
+      if (!parsed.ok) {
+        findings.push(
+          finding('CHAIN-008', 'fail', title, `eth_getCode 返回数据格式非法：${parsed.error}`, {
+            ...baseEvidence,
+            resultPrefix: truncateText(
+              typeof callOutcome.result === 'string'
+                ? callOutcome.result
+                : String(callOutcome.result),
+              100,
+            ),
+            parseError: parsed.error,
+          }),
+        );
+      } else if (!parsed.hasCode) {
+        onChain.assetHasCode = false;
+        onChain.assetCodeBytes = 0;
+        findings.push(
+          finding(
+            'CHAIN-008',
+            'fail',
+            title,
+            `eth_getCode 返回空数据（0x）：资产地址 ${chainConfig.asset} 上没有合约代码`,
+            { ...baseEvidence, result: '0x', codeBytes: 0 },
+          ),
+        );
+      } else {
+        onChain.assetHasCode = true;
+        onChain.assetCodeBytes = parsed.codeBytes;
+        findings.push(
+          finding('CHAIN-008', 'pass', title, `资产地址存在合约代码（${parsed.codeBytes} 字节）`, {
+            ...baseEvidence,
+            codeBytes: parsed.codeBytes,
+            codePrefix: parsed.codePrefix,
+            codePrefixTruncated: parsed.codePrefixTruncated,
+          }),
+        );
+      }
+    }
+  }
+
+  // --- CHAIN-009: EIP-1967 implementation slot (eth_getStorageAt) --------
+  {
+    const slotCall = await callRpc(
+      'eth_getStorageAt',
+      'eth_getStorageAt(EIP-1967 implementation)',
+      null,
+      [chainConfig.asset, EIP1967_IMPLEMENTATION_SLOT, 'latest'],
+    );
+    contractCalls.push(slotCall.status);
+    const slotOutcome = slotCall.outcome;
+    const baseEvidence = {
+      method: 'eth_getStorageAt',
+      address: chainConfig.asset,
+      slot: EIP1967_IMPLEMENTATION_SLOT,
+      slotLabel: 'eip1967.proxy.implementation',
+      blockTag: 'latest',
+      httpStatus: slotCall.status.httpStatus,
+      bodyTruncated: slotCall.status.bodyTruncated,
+      errorKind: slotOutcome.kind,
+    };
+    const title = 'EIP-1967 代理实现槽检查（eth_getStorageAt）';
+    if (slotOutcome.kind !== 'ok') {
+      findings.push(
+        finding(
+          'CHAIN-009',
+          'warn',
+          title,
+          `eth_getStorageAt 调用失败（${describeOutcome(slotOutcome)}），无法检测是否为 EIP-1967 代理；该检查为附加项，记为警告`,
+          {
+            ...baseEvidence,
+            error: describeOutcome(slotOutcome),
+            ...(slotOutcome.kind === 'json-rpc-error'
+              ? { rpcError: { code: slotOutcome.code, message: slotOutcome.message } }
+              : {}),
+          },
+        ),
+      );
+    } else {
+      const parsed = parseEip1967ImplementationSlot(slotOutcome.result);
+      if (!parsed.ok) {
+        findings.push(
+          finding('CHAIN-009', 'fail', title, `EIP-1967 实现槽返回值非法：${parsed.error}`, {
+            ...baseEvidence,
+            resultPrefix: truncateText(
+              typeof slotOutcome.result === 'string'
+                ? slotOutcome.result
+                : String(slotOutcome.result),
+              100,
+            ),
+            parseError: parsed.error,
+          }),
+        );
+      } else if (parsed.isZero) {
+        onChain.proxy.isEip1967Proxy = false;
+        findings.push(
+          finding(
+            'CHAIN-009',
+            'pass',
+            title,
+            'EIP-1967 实现槽为零：资产合约不是 EIP-1967 代理或未设置实现槽',
+            {
+              ...baseEvidence,
+              isEip1967Proxy: false,
+              implementation: null,
+              slotValue: String(slotOutcome.result).toLowerCase(),
+            },
+          ),
+        );
+      } else {
+        const implementation = parsed.address as string;
+        onChain.proxy.isEip1967Proxy = true;
+        onChain.proxy.implementation = implementation;
+        const implCodeCall = await callRpc('eth_getCode', 'eth_getCode(implementation)', null, [
+          implementation,
+          'latest',
+        ]);
+        contractCalls.push(implCodeCall.status);
+        const implOutcome = implCodeCall.outcome;
+        const implEvidence = {
+          ...baseEvidence,
+          isEip1967Proxy: true,
+          implementation,
+          implementationCall: {
+            method: 'eth_getCode',
+            label: 'eth_getCode(implementation)',
+            httpStatus: implCodeCall.status.httpStatus,
+            bodyTruncated: implCodeCall.status.bodyTruncated,
+            errorKind: implOutcome.kind,
+          },
+        };
+        if (implOutcome.kind !== 'ok') {
+          findings.push(
+            finding(
+              'CHAIN-009',
+              'fail',
+              title,
+              `EIP-1967 实现槽指向 ${implementation}，但读取其代码失败：${describeOutcome(implOutcome)}`,
+              {
+                ...implEvidence,
+                ...(implOutcome.kind === 'json-rpc-error'
+                  ? { rpcError: { code: implOutcome.code, message: implOutcome.message } }
+                  : {}),
+              },
+            ),
+          );
+        } else {
+          const implParsed = parseCodeResult(implOutcome.result);
+          if (!implParsed.ok) {
+            findings.push(
+              finding(
+                'CHAIN-009',
+                'fail',
+                title,
+                `EIP-1967 实现地址 ${implementation} 的 eth_getCode 返回数据格式非法：${implParsed.error}`,
+                {
+                  ...implEvidence,
+                  resultPrefix: truncateText(
+                    typeof implOutcome.result === 'string'
+                      ? implOutcome.result
+                      : String(implOutcome.result),
+                    100,
+                  ),
+                  parseError: implParsed.error,
+                },
+              ),
+            );
+          } else if (!implParsed.hasCode) {
+            onChain.proxy.implementationHasCode = false;
+            onChain.proxy.implementationCodeBytes = 0;
+            findings.push(
+              finding(
+                'CHAIN-009',
+                'fail',
+                title,
+                `EIP-1967 实现槽指向 ${implementation}，但该实现地址没有合约代码（eth_getCode 返回 0x）`,
+                { ...implEvidence, implementationHasCode: false, implementationCodeBytes: 0 },
+              ),
+            );
+          } else {
+            onChain.proxy.implementationHasCode = true;
+            onChain.proxy.implementationCodeBytes = implParsed.codeBytes;
+            findings.push(
+              finding(
+                'CHAIN-009',
+                'pass',
+                title,
+                `资产合约为 EIP-1967 代理：实现地址 ${implementation} 存在合约代码（${implParsed.codeBytes} 字节）`,
+                {
+                  ...implEvidence,
+                  implementationHasCode: true,
+                  implementationCodeBytes: implParsed.codeBytes,
+                  implementationCodePrefix: implParsed.codePrefix,
+                  implementationCodePrefixTruncated: implParsed.codePrefixTruncated,
+                },
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
+
   return {
     reportVersion: 1,
     tool: { name: TOOL_NAME, version: VERSION },
@@ -1158,7 +1502,7 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
       onChainSettlementVerified: false,
       transactionsBroadcast: false,
     },
-    rpc: { chainId: chainCall.status, tokenCalls },
+    rpc: { chainId: chainCall.status, tokenCalls, contractCalls },
     onChain,
     findings,
     notEvaluated,
@@ -1194,6 +1538,22 @@ function summarizeRpcCalls(report: ChainCheckReport): string {
       `${report.rpc.tokenCalls.length} 次 eth_call（HTTP ${statuses}${truncated > 0 ? `，${truncated} 次 body 已截断` : ''}）`,
     );
   }
+  if (report.rpc.contractCalls.length > 0) {
+    const methodCounts = new Map<string, number>();
+    for (const call of report.rpc.contractCalls) {
+      methodCounts.set(call.method, (methodCounts.get(call.method) ?? 0) + 1);
+    }
+    const breakdown = Array.from(methodCounts.entries())
+      .map(([method, count]) => `${method} ×${count}`)
+      .join(' + ');
+    const statuses = Array.from(
+      new Set(report.rpc.contractCalls.map((call) => call.httpStatus ?? '—')),
+    ).join('/');
+    const truncated = report.rpc.contractCalls.filter((call) => call.bodyTruncated).length;
+    parts.push(
+      `${breakdown}（HTTP ${statuses}${truncated > 0 ? `，${truncated} 次 body 已截断` : ''}）`,
+    );
+  }
   return parts.join(' · ');
 }
 
@@ -1217,6 +1577,28 @@ export function formatChainHumanReport(report: ChainCheckReport): string {
       )} · symbol=${formatOptionalString(chain.symbol)}`,
     );
     lines.push(`            DOMAIN_SEPARATOR=${chain.domainSeparator ?? '—'}`);
+    if (chain.assetHasCode === true) {
+      lines.push(`资产代码  : 有合约代码（${chain.assetCodeBytes} 字节，eth_getCode）`);
+    } else if (chain.assetHasCode === false) {
+      lines.push('资产代码  : 无合约代码（eth_getCode 返回 0x）');
+    } else {
+      lines.push('资产代码  : 未检测（eth_getCode 未返回可解析结果）');
+    }
+    if (chain.proxy.isEip1967Proxy === true) {
+      const implCode =
+        chain.proxy.implementationHasCode === true
+          ? `有代码（${chain.proxy.implementationCodeBytes} 字节）`
+          : chain.proxy.implementationHasCode === false
+            ? '无代码'
+            : '代码未检测';
+      lines.push(
+        `EIP-1967  : 代理 → implementation=${chain.proxy.implementation ?? '—'}（${implCode}）`,
+      );
+    } else if (chain.proxy.isEip1967Proxy === false) {
+      lines.push('EIP-1967  : 非 EIP-1967 代理（实现槽为零）');
+    } else {
+      lines.push('EIP-1967  : 未检测（eth_getStorageAt 调用失败或槽值无法解析）');
+    }
   } else {
     lines.push('链上读取  : 不可用（eth_chainId 未返回合法结果）');
   }
@@ -1226,7 +1608,7 @@ export function formatChainHumanReport(report: ChainCheckReport): string {
   );
   lines.push('');
   lines.push(
-    '范围说明  : 只读 JSON-RPC（eth_chainId 与 eth_call）；不签名、不广播交易、不写入链上状态，也不证明结算。',
+    '范围说明  : 只读 JSON-RPC（eth_chainId、eth_call、eth_getCode 与 eth_getStorageAt）；不签名、不广播交易、不写入链上状态，也不证明结算。',
   );
   lines.push('');
   lines.push('检查结果');
