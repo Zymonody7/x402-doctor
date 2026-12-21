@@ -1,12 +1,12 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-20（新增本地 mock v1 卖方 `/v1/weather-v1` 的离线端到端记录，见 §2.6；修正 SARIF 中 warn-only `X402-018/019` 的 `defaultConfiguration.level` 并记录于 §4.1；此前的 `scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5；2026-12-20 push 的 CI run [50563334084](https://github.com/Zymonody7/x402-doctor/actions/runs/50563334084) 已通过（342 pass / 15 files）；真实外部只读核验仍为 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-21（`chain-check` 新增只读 `eth_getCode` / `eth_getStorageAt` 检查 `CHAIN-008` / `CHAIN-009`，新增 2026-12-21 真实只读链上核验记录 §2.7（testnet/mainnet 资产均有合约代码、EIP-1967 实现槽为零）；本地离线测试 360 pass / 15 files；此前的 v1 mock、`scan-manifest`/SARIF 与头部卫生记录见 §2.4/§2.5/§2.6，真实外部只读核验 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录保留；CI 托管 runner 最新记录见 §4.3）。
 
 ## 1. 开发与核对方式
 
-- 开发于 2026-12-16/17/18/19/20 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2 与 §2.3 记录的只读 HTTP/RPC 核验。
+- 开发于 2026-12-16/17/18/19/20/21 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2、§2.3 与 §2.7 记录的只读 HTTP/RPC 核验。
 - 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` / `scanManifest` 注入离线 fetch（`scan-manifest` 的 CLI 测试使用本地 `127.0.0.1` fixture + `--base-url`）。
-- 对外网络访问只有三个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）、`chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId` + `eth_call(..., "latest")`，不签名、不广播、不携带凭证；2026-12-18 记录于 §2.3）与 `scan-manifest`（对 manifest 中各可解析端点各发一次未支付 HTTP 请求，不携带任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不签名/广播；2026-12-19 仅做了本地 mock 运行，见 §2.4）。
+- 对外网络访问只有三个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）、`chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId`、`eth_call(..., "latest")`、`eth_getCode(..., "latest")` 与 `eth_getStorageAt(..., EIP-1967 实现槽, "latest")`，不签名、不广播、不携带凭证、不查余额；2026-12-18 记录于 §2.3，2026-12-21 补充记录于 §2.7）与 `scan-manifest`（对 manifest 中各可解析端点各发一次未支付 HTTP 请求，不携带任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不签名/广播；2026-12-19 仅做了本地 mock 运行，见 §2.4）。
 - 事实核对来源分三类：
   1. **Kite 官方文档**（本地保存的文档快照，`docs.gokite.ai`）；
   2. **Kite 官方/官方组织仓库** `gokite-ai/kite-x402-services`（通过只读 GitHub API 读取 README 与 `schema/service.schema.json`，核对时 `main` commit `893a27509648b660bbba626b0da59619a94f04ab`）；
@@ -39,9 +39,11 @@
 | EIP-712 `name` | `Bridged USDC (Kite AI)` | `pieUSD` | 官方仓库 README + 社区参考模板交叉核对 |
 | EIP-712 `version` | `2` | `1` | 官方仓库 README + 社区参考模板交叉核对 |
 | Facilitator base | `https://facilitator.pieverse.io/v2` | 同左 | 官方仓库 README；2026-12-17 只读 GET `/supported` 成功 |
-| 默认 RPC | `https://rpc.gokite.ai` | `https://rpc-testnet.gokite.ai` | 官方仓库模板 `templates/typescript-express/src/kite.ts`（只读核对）；2026-12-18 只读 `eth_chainId` 实测可达 |
+| 默认 RPC | `https://rpc.gokite.ai` | `https://rpc-testnet.gokite.ai` | 官方仓库模板 `templates/typescript-express/src/kite.ts`（只读核对）；2026-12-18 与 2026-12-21 只读 RPC 实测可达 |
 | 主网资产 EIP-55 | `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`（合法校验和） | `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A`（合法校验和） | 官方写法与本仓库 Keccak/EIP-55 计算结果一致 |
 | 链上 `DOMAIN_SEPARATOR()` | `0x5d955afb663de40bd0780e115f3d5fa9ad612419f55c0c4a177f40b4f0f69a6d` | `0x05232467797ecde6282391272b5d100ae7d753bdd45f3ff4f895b5c32e76b182` | 2026-12-18 只读 `eth_call` 实测，与本地 EIP-712 计算逐字节一致（§2.3） |
+| 资产合约代码（`eth_getCode`） | 存在，1798 字节（前缀 `0x60806040526004361061005a5760003560e01c80635c60da1b…`） | 存在，5193 字节（前缀 `0x608060405234801561000f575f80fd5b5060043610610127575f3560e01c8063…`） | 2026-12-21 只读 `eth_getCode` 实测（`latest`，§2.7）；仅代表该时间点字节码长度与 32 字节前缀 |
+| EIP-1967 implementation slot | `0x000…000`（零） | `0x000…000`（零） | 2026-12-21 只读 `eth_getStorageAt` 实测（§2.7）；按 `CHAIN-009` 记为非 EIP-1967 代理/未设置实现槽，未进一步探测其他代理标准 |
 
 ### 2.2 真实只读核验记录（2026-12-17）
 
@@ -148,6 +150,59 @@ bun src/cli.ts chain-check --network mainnet
 - **仍未验证**：v1 流程仅与本地 mock 自身互操作；**未**对接任何真实 x402 v1 卖方或真实 facilitator，`X-PAYMENT-RESPONSE` 形状是本项目本地 mock 约定（沿用 v2 mock 的 base64 JSON + `mock/simulated` 标记，加 `X-` 前缀对应 `X-Payment`），不是官方逐字 schema；**未**在真实 Kite 链上完成任何结算或转账。
 - **CI 托管 runner 记录（2026-12-20，v1 mock 提交 `0ab68c0`）**：推送到 `origin main` 后，GitHub Actions run [50563334084](https://github.com/Zymonody7/x402-doctor/actions/runs/50563334084) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过：`bun test` **342 pass / 0 fail**（2121 expect() calls，15 files，4.51s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped。该 runner 记录仅证明离线测试与示例 manifest 校验在托管环境通过，不代表任何真实链上结算。
 
+### 2.7 2026-12-21 补充只读链上核验（eth_getCode / eth_getStorageAt）
+
+以下为 2026-12-21（约 10:20 CST / 02:20 UTC）在本机手动执行的真实只读 RPC 结果；**不在** `bun test` 中（自动化测试保持完全离线，使用本地 mock JSON-RPC 与注入 fetch）。执行命令：
+
+```bash
+bun src/cli.ts chain-check --network testnet
+bun src/cli.ts chain-check --network mainnet
+```
+
+每个网络只发送 1 次 `eth_chainId` + 5 次 `eth_call` + 1 次 `eth_getCode(asset, "latest")` + 1 次 `eth_getStorageAt(asset, EIP-1967 实现槽, "latest")`，共 8 次只读 JSON-RPC 请求；全部返回 HTTP 200、`content-type: application/json`、body 未截断。两个资产的实现槽均为零，因此真实 RPC 上**没有**向任何 implementation 地址发送 `eth_getCode`（该路径仅由离线 mock 测试覆盖）。未签名、未广播交易、未发送任何凭证，也未查询余额。
+
+EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`（已用本仓库 `src/crypto/keccak.ts` 计算并写成离线测试断言）。
+
+**(a) 测试网 `eip155:2368` — `https://rpc-testnet.gokite.ai`，资产 pieUSD `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A`**
+
+| 调用 | 观测结果 |
+|---|---|
+| `eth_chainId` | `0x940` = 2368（与配置一致） |
+| `name()` | `"pieUSD"`（与配置一致） |
+| `version()` | JSON-RPC error `-32000 execution reverted`（`CHAIN-004` warn，与 2026-12-18 观测一致） |
+| `decimals()` | `0x12` = 18（与配置一致） |
+| `symbol()` | `"pieUSD"`（与配置一致） |
+| `DOMAIN_SEPARATOR()` | `0x05232467797ecde6282391272b5d100ae7d753bdd45f3ff4f895b5c32e76b182`（与本地计算一致） |
+| `eth_getCode(asset)` | 非空，`codeBytes = 5193`；前 32 字节 `0x608060405234801561000f575f80fd5b5060043610610127575f3560e01c8063`（`codePrefixTruncated: true`） |
+| `eth_getStorageAt(asset, 0x3608…2bbc)` | `0x0000000000000000000000000000000000000000000000000000000000000000`（全零：不是 EIP-1967 代理或未设置实现槽）；未发 implementation `eth_getCode` |
+
+- 检查结果：`CHAIN-001/002/003/005/006/007/008/009` pass；`CHAIN-004` warn → **8 pass / 1 warn / 0 fail**，退出码 0。
+- 报告摘要：`onChain.assetHasCode = true`、`onChain.assetCodeBytes = 5193`、`onChain.proxy = { isEip1967Proxy: false, implementation: null, implementationHasCode: null, implementationCodeBytes: null }`。
+
+**(b) 主网 `eip155:2366` — `https://rpc.gokite.ai`，资产 USDC.e `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e`**
+
+| 调用 | 观测结果 |
+|---|---|
+| `eth_chainId` | `0x93e` = 2366（与配置一致） |
+| `name()` | `"Bridged USDC (Kite AI)"`（与配置一致） |
+| `version()` | `"2"`（与配置一致） |
+| `decimals()` | `0x06` = 6（与配置一致） |
+| `symbol()` | `"USDC.e"`（与配置一致） |
+| `DOMAIN_SEPARATOR()` | `0x5d955afb663de40bd0780e115f3d5fa9ad612419f55c0c4a177f40b4f0f69a6d`（与本地计算一致） |
+| `eth_getCode(asset)` | 非空，`codeBytes = 1798`；前 32 字节 `0x60806040526004361061005a5760003560e01c80635c60da1b11610043578063`（`codePrefixTruncated: true`） |
+| `eth_getStorageAt(asset, 0x3608…2bbc)` | `0x0000000000000000000000000000000000000000000000000000000000000000`（全零：不是 EIP-1967 代理或未设置实现槽）；未发 implementation `eth_getCode` |
+
+- 检查结果：`CHAIN-001`..`CHAIN-009` 全部 pass → **9 pass / 0 warn / 0 fail**，退出码 0。
+- 报告摘要：`onChain.assetHasCode = true`、`onChain.assetCodeBytes = 1798`、`onChain.proxy = { isEip1967Proxy: false, implementation: null, implementationHasCode: null, implementationCodeBytes: null }`。
+
+**差异与边界说明：**
+
+- 两个内置资产地址在 `latest` 均存在合约代码；两者 EIP-1967 implementation slot 均为零，按 `CHAIN-009` 设计记为 pass（非 EIP-1967 代理/未设置实现槽），报告 `implementation = null`。**没有**发现需要修改内置 config 的差异。
+- 观测记录的事实：主网 USDC.e 代码前缀第 32 字节范围内可见 `0x5c60da1b`（常见 `implementation()` selector），但标准 EIP-1967 实现槽为零；`CHAIN-009` 只按 EIP-1967 标准槽判断，未进一步读取其他非标准槽、beacon/admin 槽、合约源码或升级历史，因此**不能**据此断言主网资产“绝对不是任何形式的代理”或“可升级/不可升级”。
+- 测试网 pieUSD 的 `version()` revert 与 2026-12-18 观测一致，`CHAIN-004` 仍为 warn；`DOMAIN_SEPARATOR()` 仍与本地 `version = "1"` 计算一致。
+- 本次只读核验覆盖：`eth_getCode(asset)` 合约存在性与字节码长度/前缀、`eth_getStorageAt` EIP-1967 实现槽为零的判定。未覆盖/未验证：非零实现槽 → implementation 地址 `eth_getCode` 的真实链上分支（仅离线 mock 测试）、合约源码与代理升级状态、其他代理标准、余额/allowance、EIP-3009 `transferWithAuthorization` 链上可执行性（需要签名/交易，本次明确不做）、真实支付/结算、`kpass`、外部密码学审计。
+- 结果是 2026-12-21 对公共 RPC 的一次时间点观测（`latest`）；未独立验证 RPC 运营方或节点软件的可信度，也不保证未来状态不变。
+
 ## 3. 协议约定与依据等级
 
 | 约定 | 本仓库做法 | 依据等级 |
@@ -173,7 +228,7 @@ bun src/cli.ts chain-check --network mainnet
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，342 pass / 0 fail，15 个测试文件）
+### 4.1 本地测试已验证（`bun test`，360 pass / 0 fail，15 个测试文件）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
@@ -189,14 +244,14 @@ bun src/cli.ts chain-check --network mainnet
 - `scripts/action-scan.sh` 本地执行（clean exit 0；leaky + generate-payment exit 1；GITHUB_OUTPUT 与报告文件）。
 - `action.yml` / `.github/workflows/x402-doctor.yml` 经 `Bun.YAML.parse` 解析并检查关键结构。
 - `facilitator` 只读检查：`FAC-001`..`FAC-007` 的 pass/warn/fail 全部分支、URL 归一化、超时、body 截断、非 200、非 JSON、网络错误（`FETCH_FAILED`）、本地 HTTP 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/facilitator-check.test.ts`，22 tests）。
-- `chain-check` 只读链上核验：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256、空/畸形/越界数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支（chainId 不匹配、name/version/decimals/domain separator 不匹配、version revert/空返回仅 warn、symbol 仅 warn）、JSON-RPC 2.0 信封错误、HTTP 非 200、非法 JSON、截断、超时与网络错误（`FETCH_FAILED`）、请求形状断言（POST JSON-RPC、仅 `eth_chainId`+`eth_call`、无凭证头、`redirect: "manual"`）、报告格式化与本地 mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/chain-check.test.ts`，46 tests）。
+- `chain-check` 只读链上核验：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256、空/畸形/越界数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支（chainId 不匹配、name/version/decimals/domain separator 不匹配、version revert/空返回仅 warn、symbol 仅 warn）、`CHAIN-008`（`eth_getCode` 非空 pass 并报告 `codeBytes` 与前 32 字节摘要、大字节码不进入报告全文、`0x` fail、JSON-RPC/HTTP error fail、畸形结果 fail）、`CHAIN-009`（EIP-1967 槽常量与本地 Keccak-256 计算一致、零槽 pass 非代理且不发 implementation 调用、非零槽且实现有代码 pass 并报告小写 `implementation`、实现 `0x` fail、实现 `eth_getCode` RPC 错误/畸形 fail、槽读取 JSON-RPC/HTTP error warn、槽值非 32 字节/非 hex/高 12 字节非零/非字符串 fail、大写 hex 归一化）、JSON-RPC 2.0 信封错误、HTTP 非 200、非法 JSON、截断、超时与网络错误（`FETCH_FAILED`）、请求形状断言（POST JSON-RPC、仅 `eth_chainId`+`eth_call`+`eth_getCode`+`eth_getStorageAt`、无凭证头、`redirect: "manual"`）、报告格式化（`onChain.assetHasCode`/`assetCodeBytes`/`proxy` 与 `rpc.contractCalls`）与本地 mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/chain-check.test.ts`，64 tests；较昨日新增 18 tests）。
 - `scan-manifest` 与 SARIF 2.1.0：URL 拼接/规范化、原始类型 query 编码、`{name}` / `:name` 占位符替换与消费、未解析/畸形/非原始值占位符跳过、`manifest.ts` 类型化解析（`check-manifest` 行为不变）、混合场景汇总与稳定顺序、并发上限（1 与 2）与 `mapWithConcurrency`、单端点超时隔离、请求方法/query/无支付头/无 body/`example_request.headers` 不发送、`--include-reports`、注入 fetch、`--base-url`、`--config` 透传、`--fail-on-warn`，以及非法 manifest/缺文件/draft 无 base_url/坏参数/坏 base-url 的退出码 2 和 JSON 错误；SARIF 断言覆盖 `$schema`、`version`、driver 元数据、rules 与 `RULE_DEFINITIONS` 一致、`fail→error`/`warn→warning`/不输出 pass、`artifactLocation.uri` 规范化（相对路径/`file://`/URL）、`ruleIndex`、`properties`、`partialFingerprints` 稳定性、`X402-NET` 合成规则、空结果与 `scan --format sarif`（`tests/scan-manifest.test.ts`，46 tests）。
 
 ### 4.2 离线模拟（明确不是链上事实）
 
 - mock `/settle` 返回的 `transaction` 是 `keccak256` 合成 hash，不是链上交易；没有签名广播。
 - mock 交易所有 `mock: true`、`simulated: true`；报告 `scope.onChainSettlementVerified = false`，`mockSettlementObserved` 仅在响应带 mock/simulated 标记时为 true。`chain-check` 报告固定 `scope = { liveReadOnly: true, mutationsPerformed: false, onChainSettlementVerified: false, transactionsBroadcast: false }`。
-- `tests/chain-check.test.ts` 中的 RPC 响应由测试用本地 ABI 编码器与 `domainSeparatorHex` 构造的 mock JSON-RPC 服务器/注入 fetch 提供，明确是模拟数据，不是链上事实。
+- `tests/chain-check.test.ts` 中的 RPC 响应（含 `eth_getCode` 的模拟字节码与 `eth_getStorageAt` 的零槽/模拟实现地址槽值）由测试用本地 ABI 编码器、`domainSeparatorHex` 与固定测试夹具构造的 mock JSON-RPC 服务器/注入 fetch 提供，明确是模拟数据，不是链上事实；模拟 implementation 地址与字节码均非真实合约。
 - `tests/scan-manifest.test.ts` 中的卖方响应由测试内的本地 `127.0.0.1` `Bun.serve` fixture 或注入 fetch 构造；README §6.12/§6.13 的演示输出来自本地 `bun src/cli.ts mock`，明确是本地 mock，不是真实服务。SARIF 中的 `X402-NET` 是端点操作错误的合成规则，不是协议规则。
 - v1 mock 卖方 `/v1/weather-v1` 的 challenge、`X-Payment` 验签、settle 结果与 `X-PAYMENT-RESPONSE` 全部来自本地 mock 内存状态；`transaction` 是 `keccak256` 合成 hash，响应带 `mock: true`/`simulated: true`，不是链上交易。README §6.3.1 与本文件 §2.6 的记录来自本地 `bun src/cli.ts mock`，不是真实 v1 服务或 facilitator。
 - mock payee 地址与 payer 地址都由公开测试字符串派生，任何人可推导私钥；**从未也不应接收真实资金**。
@@ -204,7 +259,7 @@ bun src/cli.ts chain-check --network mainnet
 
 ### 4.3 未验证 / 需要真实环境确认
 
-- 2026-12-18 已通过 `chain-check` 对 `https://rpc-testnet.gokite.ai` 与 `https://rpc.gokite.ai` 做只读 RPC 核验（`eth_chainId`、`name()`、`version()`、`decimals()`、`symbol()`、`DOMAIN_SEPARATOR()`，见 §2.3）；**未**做任何写操作。测试网 `version()` 实测返回 `-32000 execution reverted`，仅 `DOMAIN_SEPARATOR()` 一致性间接确认其 EIP-712 `version = "1"`；未验证 token 合约源码、代理实现或升级状态，未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上可执行。
+- 2026-12-18 已通过 `chain-check` 对 `https://rpc-testnet.gokite.ai` 与 `https://rpc.gokite.ai` 做只读 RPC 核验（`eth_chainId`、`name()`、`version()`、`decimals()`、`symbol()`、`DOMAIN_SEPARATOR()`，见 §2.3）；2026-12-21 补充只读 `eth_getCode(asset)` 与 `eth_getStorageAt(asset, EIP-1967 实现槽)`（见 §2.7）：两个资产地址均存在合约代码（testnet 5193 字节、mainnet 1798 字节），EIP-1967 实现槽均为零（按规则记为非 EIP-1967 代理/未设置实现槽，`implementation = null`）。**未**做任何写操作；测试网 `version()` 实测返回 `-32000 execution reverted`，仅 `DOMAIN_SEPARATOR()` 一致性间接确认其 EIP-712 `version = "1"`；**未**验证非零实现槽在真实链上的 implementation `eth_getCode` 分支（仅离线 mock 测试）、token 合约源码、其他代理标准（beacon/admin 槽或自定义代理）或升级历史，未查询余额/allowance，未验证 EIP-3009 `transferWithAuthorization` 在链上可执行。
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未对接任何真实 x402 v1 卖方或真实 facilitator 验证 `/v1/weather-v1` 的互操作性；`X-PAYMENT-RESPONSE` 字段形状与 v1 CORS Expose-Headers 选择是本地 mock 约定；v1 结算同样是本地合成 hash，未上链。
@@ -212,7 +267,7 @@ bun src/cli.ts chain-check --network mainnet
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已四次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）、2026-12-19 run 50502783037（316 pass + `check-manifest`）与 2026-12-20 run 50563334084（342 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
 - `X402-018/019` 的判定是本地启发式建议，不是官方 x402 规范；未在真实浏览器、真实跨域 payer 或 CDN/反向代理环境中验证，也未对真实已部署卖方或官方模板回测这两条规则（§2.5）。
-- 默认公共 RPC 结果只代表 2026-12-18 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
+- 默认公共 RPC 结果只代表 2026-12-18 与 2026-12-21 某个时间点 `latest` 的观测；未独立验证 RPC 运营方/节点软件的可信度。
 - 自定义密码学实现未做外部审计。
 
 ## 5. 复核命令
@@ -225,7 +280,7 @@ bun test
 bun src/cli.ts facilitator
 # 或：bash scripts/verify-live.sh
 
-# 真实 Kite RPC 只读链上核验（需要网络；每个网络 1 次 eth_chainId + 5 次 eth_call；不签名/不广播）
+# 真实 Kite RPC 只读链上核验（需要网络；每个网络 1 次 eth_chainId + 5 次 eth_call + eth_getCode + eth_getStorageAt；不签名/不广播）
 bun src/cli.ts chain-check --network testnet
 bun src/cli.ts chain-check --network mainnet --format json
 
