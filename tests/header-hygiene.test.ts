@@ -298,7 +298,12 @@ describe('scanUrl header plumbing and end-to-end hygiene', () => {
     expect(report.findings.find((finding) => finding.id === 'X402-018')?.status).toBe('warn');
     expect(report.findings.find((finding) => finding.id === 'X402-019')?.status).toBe('warn');
     expect(report.findings.filter((finding) => finding.status === 'fail')).toEqual([]);
-    expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-016', 'X402-017']);
+    expect(report.notEvaluated.map((entry) => entry.id)).toEqual([
+      'X402-016',
+      'X402-017',
+      'X402-020',
+      'X402-021',
+    ]);
   });
 
   test('without ACAO, X402-019 is listed in notEvaluated with a concrete reason', async () => {
@@ -317,6 +322,8 @@ describe('scanUrl header plumbing and end-to-end hygiene', () => {
       expect.objectContaining({ id: 'X402-016' }),
       expect.objectContaining({ id: 'X402-017' }),
       expect.objectContaining({ id: 'X402-019', reason: expect.stringContaining('Access-Control-Allow-Origin') }),
+      expect.objectContaining({ id: 'X402-020' }),
+      expect.objectContaining({ id: 'X402-021' }),
     ]);
   });
 
@@ -334,7 +341,7 @@ describe('scanUrl header plumbing and end-to-end hygiene', () => {
     expect(report.findings.some((finding) => finding.id === 'X402-019')).toBe(false);
   });
 
-  test('local mock: clean seller passes 18/19, sloppy seller warns without failing', async () => {
+  test('local mock: clean seller passes all 17 unpaid rules, sloppy seller warns without failing', async () => {
     const mock = startMockServer({ port: 0 });
     try {
       const clean = await scanUrl({ url: mock.sellerUrl });
@@ -353,16 +360,19 @@ describe('scanUrl header plumbing and end-to-end hygiene', () => {
 });
 
 describe('SARIF and catalog coverage for header hygiene rules', () => {
-  test('rules catalog contains 19 definitions in order with header hygiene metadata', () => {
-    expect(RULE_DEFINITIONS).toHaveLength(19);
+  test('rules catalog contains 21 definitions in order with header hygiene metadata', () => {
+    expect(RULE_DEFINITIONS).toHaveLength(21);
     expect(RULE_DEFINITIONS.map((definition) => definition.id)).toEqual(
-      Array.from({ length: 19 }, (_, index) => `X402-${String(index + 1).padStart(3, '0')}`),
+      Array.from({ length: 21 }, (_, index) => `X402-${String(index + 1).padStart(3, '0')}`),
     );
     const byId = new Map(RULE_DEFINITIONS.map((definition) => [definition.id, definition]));
     expect(byId.get('X402-018')).toMatchObject({ group: 'headers', when: 'always' });
     expect(byId.get('X402-019')).toMatchObject({ group: 'headers', when: 'always' });
-    expect(byId.get('X402-018')?.summary).toContain('not an x402 spec requirement');
-    expect(byId.get('X402-019')?.summary).toContain('not an x402 spec requirement');
+    expect(byId.get('X402-020')).toMatchObject({ group: 'headers', when: 'paid-probe' });
+    expect(byId.get('X402-021')).toMatchObject({ group: 'headers', when: 'paid-probe' });
+    for (const id of ['X402-018', 'X402-019', 'X402-020', 'X402-021']) {
+      expect(byId.get(id)?.summary).toContain('not an x402 spec requirement');
+    }
   });
 
   test('SARIF emits header hygiene warns as warning-level results with rule metadata', async () => {

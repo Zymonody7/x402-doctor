@@ -177,6 +177,7 @@ export function validPaidProbe(
     paymentResponseDecodeError: null,
     simulationFlag: true,
     paidNetwork: 'eip155:2368',
+    responseHeaders: cleanResponseHeaders(),
     ...overrides,
   };
 }

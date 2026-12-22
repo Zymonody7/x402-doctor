@@ -610,8 +610,10 @@ describe('rules X402-016 and X402-017 paid probes', () => {
       paidProbe: validPaidProbe(),
       responseHeaders: cleanResponseHeaders(),
     });
-    expect(withProbe.findings).toHaveLength(19);
-    expect(withProbe.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+    expect(withProbe.findings).toHaveLength(21);
+    expect(withProbe.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
+    expect(statusOf(withProbe, 'X402-020')).toBe('pass');
+    expect(statusOf(withProbe, 'X402-021')).toBe('pass');
     expect(withProbe.byId.get('X402-016')!.evidence).toMatchObject({
       echoDetected: false,
       echoLocations: [],

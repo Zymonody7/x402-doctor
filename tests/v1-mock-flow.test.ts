@@ -193,7 +193,12 @@ describe('v1 mock seller: unpaid 402 JSON body challenge', () => {
       expect(report.challenge.optionCount).toBe(1);
       expect(report.paidProbe).toBeNull();
       expect(report.summary).toEqual({ pass: 17, warn: 0, fail: 0, total: 17, verdict: 'pass' });
-      expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-016', 'X402-017']);
+      expect(report.notEvaluated.map((entry) => entry.id)).toEqual([
+        'X402-016',
+        'X402-017',
+        'X402-020',
+        'X402-021',
+      ]);
 
       const statuses = Object.fromEntries(
         report.findings.map((finding) => [finding.id, finding.status]),
@@ -248,10 +253,10 @@ describe('v1 mock seller: unpaid 402 JSON body challenge', () => {
 });
 
 describe('v1 mock seller: paid end-to-end flow', () => {
-  test('generate-payment scan: verify -> upstream -> settle -> 200 + X-PAYMENT-RESPONSE (19 pass)', async () => {
+  test('generate-payment scan: verify -> upstream -> settle -> 200 + X-PAYMENT-RESPONSE (21 pass)', async () => {
     await withMock({}, async (mock) => {
       const report = await scanUrl({ url: mock.v1SellerUrl, generatePayment: true });
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.challenge.source).toBe('body');
       expect(report.challenge.x402Version).toBe(1);
       expect(report.paidProbe).toMatchObject({
@@ -362,7 +367,7 @@ describe('v1 mock seller: paid end-to-end flow', () => {
     await withMock({}, async (mock) => {
       const generated = await generatedV1({}, `0x${'34'.repeat(32)}`);
       const report = await scanUrl({ url: mock.v1SellerUrl, paymentHeader: generated.base64 });
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.paidProbe).toMatchObject({
         mode: 'supplied-header',
         headerName: 'X-Payment',
@@ -856,7 +861,10 @@ describe('v1 paid probe rules and CLI', () => {
     expect(f017.status).toBe('fail');
     expect(f017.message).toContain('缺少 X-PAYMENT-RESPONSE');
     expect(report.findings.find((finding) => finding.id === 'X402-016')?.status).toBe('pass');
-    expect(report.summary).toMatchObject({ pass: 18, warn: 0, fail: 1, total: 19 });
+    expect(report.summary).toMatchObject({ pass: 18, warn: 1, fail: 1, total: 20 });
+    expect(report.findings.find((finding) => finding.id === 'X402-020')?.status).toBe('warn');
+    expect(report.findings.find((finding) => finding.id === 'X402-021')).toBeUndefined();
+    expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-021']);
   });
 
   test('CLI scan of the v1 mock seller (unpaid) exits 0 with 17 pass and body source', async () => {
@@ -870,7 +878,12 @@ describe('v1 paid probe rules and CLI', () => {
       expect(report.challenge.source).toBe('body');
       expect(report.challenge.x402Version).toBe(1);
       expect(report.paidProbe).toBeNull();
-      expect(report.notEvaluated.map((entry: any) => entry.id)).toEqual(['X402-016', 'X402-017']);
+      expect(report.notEvaluated.map((entry: any) => entry.id)).toEqual([
+        'X402-016',
+        'X402-017',
+        'X402-020',
+        'X402-021',
+      ]);
       expect(
         report.findings.find((finding: any) => finding.id === 'X402-004').evidence,
       ).toMatchObject({ expectedAmountField: 'maxAmountRequired' });
@@ -882,7 +895,7 @@ describe('v1 paid probe rules and CLI', () => {
       const json = await runCli(['scan', mock.v1SellerUrl, '--generate-payment', '--format', 'json']);
       expect(json.exitCode).toBe(0);
       const report = JSON.parse(json.stdout);
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.paidProbe).toMatchObject({
         mode: 'offline-generated-test-payment',
         headerName: 'X-Payment',
@@ -904,7 +917,7 @@ describe('v1 paid probe rules and CLI', () => {
       expect(human.stdout).toContain('Challenge : x402 v1 · 来源 body · 1 个 accepts 选项');
       expect(human.stdout).toContain('offline-generated-test-payment，X-Payment');
       expect(human.stdout).toContain('X-PAYMENT-RESPONSE 有（标有 mock/simulated');
-      expect(human.stdout).toContain('结论      : PASS — 19 pass / 0 warn / 0 fail');
+      expect(human.stdout).toContain('结论      : PASS — 21 pass / 0 warn / 0 fail');
       expect(human.stdout).toContain('[PASS] X402-017');
     });
   });
@@ -922,7 +935,7 @@ describe('v1 paid probe rules and CLI', () => {
       ]);
       expect(result.exitCode).toBe(0);
       const report = JSON.parse(result.stdout);
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.paidProbe.mode).toBe('supplied-header');
       expect(report.paidProbe.headerName).toBe('X-Payment');
       expect(report.paidProbe.paymentResponseHeaderName).toBe('X-PAYMENT-RESPONSE');

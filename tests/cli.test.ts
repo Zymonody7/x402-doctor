@@ -84,11 +84,11 @@ describe('CLI metadata and usage', () => {
     }
   });
 
-  test('rules --format json lists all 19 stable rule ids', async () => {
+  test('rules --format json lists all 21 stable rule ids', async () => {
     const result = await runCli(['rules', '--format', 'json']);
     expect(result.exitCode).toBe(0);
     const parsed = firstJson(result.stdout);
-    expect(parsed.rules).toHaveLength(19);
+    expect(parsed.rules).toHaveLength(21);
     const ids: string[] = parsed.rules.map((rule: { id: string }) => rule.id);
     expect(ids).toEqual([
       'X402-001',
@@ -110,11 +110,13 @@ describe('CLI metadata and usage', () => {
       'X402-017',
       'X402-018',
       'X402-019',
+      'X402-020',
+      'X402-021',
     ]);
-    expect(new Set(ids).size).toBe(19);
+    expect(new Set(ids).size).toBe(21);
     const human = await runCli(['rules']);
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toContain('stable rule catalog (19 rules)');
+    expect(human.stdout).toContain('stable rule catalog (21 rules)');
   });
 });
 
@@ -160,7 +162,7 @@ describe('CLI scan', () => {
       ]);
       expect(result.exitCode).toBe(0);
       const report = firstJson(result.stdout);
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.scope).toEqual({
         offlineChecksOnly: true,
         onChainSettlementVerified: false,
@@ -219,7 +221,7 @@ describe('CLI scan', () => {
       ]);
       expect(result.exitCode).toBe(0);
       const report = firstJson(result.stdout);
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.paidProbe.mode).toBe('supplied-header');
     });
   });

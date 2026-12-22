@@ -557,7 +557,12 @@ describe('scanManifest report construction', () => {
           verdict: 'pass',
         });
         expect(report.notEvaluated).toEqual(MANIFEST_SCAN_NOT_EVALUATED);
-        expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-016', 'X402-017']);
+        expect(report.notEvaluated.map((entry) => entry.id)).toEqual([
+          'X402-016',
+          'X402-017',
+          'X402-020',
+          'X402-021',
+        ]);
 
         expect(server.requests).toHaveLength(1);
         expect(server.requests[0].method).toBe('GET');
@@ -1335,7 +1340,12 @@ describe('CLI scan-manifest', () => {
           error: { code: 'FETCH_FAILED' },
         });
         expect(mixed.scope.paymentsSent).toBe(false);
-        expect(mixed.notEvaluated.map((item: any) => item.id)).toEqual(['X402-016', 'X402-017']);
+        expect(mixed.notEvaluated.map((item: any) => item.id)).toEqual([
+          'X402-016',
+          'X402-017',
+          'X402-020',
+          'X402-021',
+        ]);
 
         const fullRun = await runCli([
           'scan-manifest',

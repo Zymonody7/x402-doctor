@@ -78,6 +78,8 @@ describe('scanUrl report construction', () => {
       expect(report.notEvaluated).toEqual([
         expect.objectContaining({ id: 'X402-016' }),
         expect.objectContaining({ id: 'X402-017' }),
+        expect.objectContaining({ id: 'X402-020' }),
+        expect.objectContaining({ id: 'X402-021' }),
       ]);
     } finally {
       mock.stop();
@@ -98,6 +100,8 @@ describe('scanUrl report construction', () => {
       'X402-016',
       'X402-017',
       'X402-019',
+      'X402-020',
+      'X402-021',
     ]);
   });
 
@@ -114,7 +118,7 @@ describe('scanUrl report construction', () => {
         generatePayment: true,
         fetchImpl: capturingFetch,
       });
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(requests).toHaveLength(2);
 
       const initialHeaders = requests[0].init.headers as Record<string, string>;
@@ -157,7 +161,7 @@ describe('scanUrl report construction', () => {
         url: mock.sellerUrl,
         paymentHeader: generated.base64,
       });
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.paidProbe).toMatchObject({
         mode: 'supplied-header',
         headerName: 'PAYMENT-SIGNATURE',

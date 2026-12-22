@@ -185,7 +185,12 @@ describe('mock seller fixture', () => {
         onChainSettlementVerified: false,
         mockSettlementObserved: false,
       });
-      expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-016', 'X402-017']);
+      expect(report.notEvaluated.map((entry) => entry.id)).toEqual([
+        'X402-016',
+        'X402-017',
+        'X402-020',
+        'X402-021',
+      ]);
       expect(report.challenge.options[0]).toMatchObject({
         network: 'eip155:2368',
         asset: PIEUSD,
@@ -202,7 +207,7 @@ describe('mock seller fixture', () => {
   test('clean seller completes generate-payment scan: verify -> upstream -> settle -> 200 + PAYMENT-RESPONSE', async () => {
     await withMock({}, async (mock) => {
       const report = await scanUrl({ url: mock.sellerUrl, generatePayment: true });
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.paidProbe).toMatchObject({
         attempted: true,
         mode: 'offline-generated-test-payment',
@@ -248,6 +253,8 @@ describe('mock seller fixture', () => {
     await withMock({}, async (mock) => {
       const report = await scanUrl({ url: mock.leakyUrl, generatePayment: true });
       expect(report.summary).toEqual({ pass: 18, warn: 0, fail: 1, total: 19, verdict: 'fail' });
+      // Credential echo skips paid success header hygiene (X402-020/021 notEvaluated).
+      expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-020', 'X402-021']);
       const leak = report.findings.find((finding) => finding.id === 'X402-016')!;
       expect(leak.status).toBe('fail');
       expect(leak.evidence).toMatchObject({
@@ -466,7 +473,12 @@ describe('mock seller fixture', () => {
         accessControlExposeHeaders: null,
         reason: 'MISSING_EXPOSE_HEADERS',
       });
-      expect(report.notEvaluated.map((entry) => entry.id)).toEqual(['X402-016', 'X402-017']);
+      expect(report.notEvaluated.map((entry) => entry.id)).toEqual([
+        'X402-016',
+        'X402-017',
+        'X402-020',
+        'X402-021',
+      ]);
     });
   });
 
@@ -501,7 +513,7 @@ describe('mock seller fixture', () => {
       expect(mock.network).toBe('eip155:2366');
       expect(mock.amount).toBe('1000');
       const report = await scanUrl({ url: mock.sellerUrl, generatePayment: true });
-      expect(report.summary).toEqual({ pass: 19, warn: 0, fail: 0, total: 19, verdict: 'pass' });
+      expect(report.summary).toEqual({ pass: 21, warn: 0, fail: 0, total: 21, verdict: 'pass' });
       expect(report.challenge.options[0]).toMatchObject({
         network: 'eip155:2366',
         asset: USDCE,
