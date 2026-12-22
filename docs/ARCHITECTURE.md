@@ -5,7 +5,7 @@
 ## 1. 设计目标
 
 1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`rules` 不访问外部网络；三个显式联网命令 `facilitator`、`chain-check` 与 `scan-manifest` 仅在用户运行时访问外部 HTTP/RPC，且均为只读（`scan-manifest` 仅发送未支付请求）。
-2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-019`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。`X402-018/019` 是 402 响应头部卫生的 warn-only 启发式建议（非官方规范）。
+2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-021`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。`X402-018/019` 是 402 响应头部卫生的 warn-only 启发式建议，`X402-020/021` 是付费成功（2xx、无凭证回显）响应头部卫生的 warn-only 启发式建议（均非官方规范）。
 3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
 4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
 5. **凭证最小暴露**：凭证不出现在报告中；回显检测只记录位置；mock 观测端点不返回原始头值。
@@ -15,16 +15,16 @@
 | 模块 | 职责 |
 |---|---|
 | `src/parser.ts` | 解码 `PAYMENT-REQUIRED` base64（严格校验 base64/base64url、UTF-8、JSON）或 JSON body；校验 challenge 信封（`x402Version`、`accepts`）；将 `accepts[]` 归一化为 `ChallengeAccept`；产生结构化 `ParseIssue`。 |
-| `src/rules.ts` | 19 条规则的评估器、规则元数据与 `summarizeFindings`；输入 `RuleContext`（含 `responseHeaders?: ResponseHeaderHygiene`：仅 `cacheControl` / `accessControlAllowOrigin` / `accessControlExposeHeaders` 三个非敏感头），输出有序 `RuleFinding[]`。 |
+| `src/rules.ts` | 21 条规则的评估器、规则元数据与 `summarizeFindings`；输入 `RuleContext`（含 `responseHeaders?: ResponseHeaderHygiene`：仅 `cacheControl` / `accessControlAllowOrigin` / `accessControlExposeHeaders` 三个非敏感头；`paidProbe.responseHeaders` 携带付费响应的同一三个头），共享 `assessCacheControl()`（018/020）与 `accessPaidSuccessHeaders()` 评估门控（020/021），输出有序 `RuleFinding[]`。 |
 | `src/config.ts` | `DoctorConfig` 默认值（Kite 网络/资产/EIP-712 域/v1 别名/阈值）与 `applyConfigOverrides` 校验合并。 |
 | `src/payment.ts` | `X402Signer` 接口、内置私钥 signer、`generatePayment`（v1/v2）、`decodePaymentPayload`、`extractCredentialFingerprints`。 |
 | `src/facilitator.ts` | 无状态的 `verifyExactEvmPayment`（v2）：requirements/payload 校验、EIP-712 验签、时间窗、重放；v1 适配器 `verifyExactEvmPaymentV1`（校验 v1 信封与短网络别名后复用 v2 校验）；`mockTransactionHash`。 |
-| `src/mock.ts` | `Bun.serve` 本地服务器：facilitator（`/verify` `/settle` 同时接受 v2 与适配后的 v1 载荷）、clean/leaky/sloppy/broken v2 卖方、**v1 卖方 `/v1/weather-v1`**（402 JSON body challenge、`X-Payment`、`X-PAYMENT-RESPONSE`，上游请求剥离客户端凭证）、mock 上游、观测与重置；持有共享 `MockState`。clean/v1/leaky 的 402 响应带 `Cache-Control: no-store`、`Access-Control-Allow-Origin: *` 与显式 Expose-Headers；`/v1/sloppy` 故意带 `public, max-age=60` 且缺少 Expose-Headers。 |
+| `src/mock.ts` | `Bun.serve` 本地服务器：facilitator（`/verify` `/settle` 同时接受 v2 与适配后的 v1 载荷）、clean/leaky/sloppy/broken v2 卖方、**v1 卖方 `/v1/weather-v1`**（402 JSON body challenge、`X-Payment`、`X-PAYMENT-RESPONSE`，上游请求剥离客户端凭证）、mock 上游、观测与重置；持有共享 `MockState`。clean/v1/leaky 的 402 响应带 `Cache-Control: no-store`、`Access-Control-Allow-Origin: *` 与显式 Expose-Headers；付费 200 响应重复同样的合规头（v1 另含 `X-PAYMENT-RESPONSE`）；`/v1/sloppy` 的 402 与付费 200 都故意带 `public, max-age=60` 且缺少 Expose-Headers。 |
 | `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
 | `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult` / `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、`checkChain`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）与人类/JSON 报告格式化；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
-| `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 规则评估 → 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
+| `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
-| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-019` + 合成 `X402-NET`）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018/019` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`。 |
+| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET`）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` 复用；使用 `Bun.YAML.parse`。 |
 | `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）与退出码/JSON 错误输出。 |
@@ -49,10 +49,11 @@ scanUrl(options)
   │     ├─ generate：必须有 primary.ok 的 challenge；用 accepts[0] 构建并签名（v2/v1）；失败 → PAYMENT_GENERATION_FAILED (exit 2)
   │     ├─ supplied：使用传入 header 值（空 → INVALID_PAYMENT_HEADER）；按凭证/挑战版本选 X-Payment（v1）或 PAYMENT-SIGNATURE（v2）
   │     ├─ 回放请求（带凭证；redirect: manual；超时/读取失败记录到 paidProbe.fetchError 而不是抛出）
-  │     └─ 计算凭证指纹 → 扫描响应头与 body → echoLocations；按版本读取 PAYMENT-RESPONSE（v2）或 X-PAYMENT-RESPONSE（v1）；v1 短网络名经 v1Aliases 归一化为 CAIP-2 放入 paidNetwork
-  ├─ 只提取三个非敏感响应头 → responseHeaders（cache-control / access-control-allow-origin / access-control-expose-headers；不采集 Set-Cookie 等）
+  │     ├─ 计算凭证指纹 → 扫描响应头与 body → echoLocations；按版本读取 PAYMENT-RESPONSE（v2）或 X-PAYMENT-RESPONSE（v1）；v1 短网络名经 v1Aliases 归一化为 CAIP-2 放入 paidNetwork
+  │     └─ 从付费响应提取三个非敏感头 → paidProbe.responseHeaders（仅 cache-control / access-control-allow-origin / access-control-expose-headers；不采集 Set-Cookie 等；请求失败时为 null）
+  ├─ 从首次响应提取同样三个非敏感头 → responseHeaders（不采集 Set-Cookie 等）
   ├─ evaluateRules({ status, challengeParse, config, paidProbe, responseHeaders })
-  ├─ summarizeFindings + notEvaluated（016/017 需支付回放；018 非 402/无 header 不评估；019 无 ACAO 不评估）
+  ├─ summarizeFindings + notEvaluated（016/017/020/021 需要支付回放；020 另需 2xx + 无回显 + 可读 header；021 另需非空 ACAO；018 非 402/无 header 不评估；019 非 402/无 ACAO 不评估）
   └─ ScanReport（无原始凭证、无原始响应 body、无自由格式的 PAYMENT-RESPONSE 原对象）
 ```
 
@@ -73,13 +74,14 @@ scanUrl(options)
 - `X402-016`、`X402-017`：仅在执行了支付回放时评估（`when: 'paid-probe'`）。
 - `X402-018`（`group: 'headers'`，仅 warn）：仅当 `ctx.status === 402` 且 `ctx.responseHeaders` 可用时评估；检查 `Cache-Control` 是否含 `no-store` / `no-cache` / `private` 且不含 `public`。缺失、`public`（含与保护性指令冲突）、仅 `max-age`/`s-maxage` 或缺少保护性指令 → warn；从不 fail。
 - `X402-019`（`group: 'headers'`，仅 warn）：仅当 `ctx.status === 402`、`ctx.responseHeaders` 可用且 `Access-Control-Allow-Origin` 非空时评估；要求 `Access-Control-Expose-Headers` 显式包含 `PAYMENT-REQUIRED`（大小写不敏感、逗号分隔；裸 `*` 不算通过，记为 warn）。无 ACAO 时评估器返回 `null`，扫描器在 `notEvaluated[]` 中给出原因；从不 fail。
-- 直接调用 `evaluateRules` 且未提供 `responseHeaders`（旧调用方/单元测试）时，`X402-018/019` 返回 `null`（不产生 finding），不破坏既有语义。
+- `X402-020`、`X402-021`（`group: 'headers'`、`when: 'paid-probe'`，仅 warn）：由 `accessPaidSuccessHeaders()` 门控——仅当支付回放已执行、无 `fetchError`、HTTP 状态为 2xx、未检测到凭证回显且 `paidProbe.responseHeaders` 可用时评估；否则评估器返回 `null`，扫描器在 `notEvaluated[]` 写入具体原因（需要支付回放 / 请求失败 / 非 2xx / 凭证回显 / 未能读取响应头）。`X402-020` 复用 `assessCacheControl()`（与 018 相同判定）；`X402-021` 仅在付费响应带非空 ACAO 时评估，要求 `Access-Control-Expose-Headers` 显式包含版本对应头名（v2 `PAYMENT-RESPONSE`；v1 `X-PAYMENT-RESPONSE`，大小写不敏感、逗号分隔；裸 `*` 不算通过），无 ACAO 返回 `null` 并由扫描器写明原因。两条规则从不 fail。
+- 直接调用 `evaluateRules` 且未提供 `responseHeaders`（旧调用方/单元测试）时，`X402-018/019` 返回 `null`（不产生 finding）；旧版 `paidProbe` 未带 `responseHeaders` 时 `X402-020/021` 同理不评估，不破坏既有语义。
 - 其余规则进入 `notEvaluated[]`，附原因字符串；`summary.total` 只统计实际评估的规则。
 
 ### 3.3 聚合与证据
 
 - 逐选项规则先对每个 accept 产出子状态，再按 `fail > warn > pass` 聚合；`evidence.options[]` 保留每项细节。
-- 证据只放公开协议信息、解析结果、计算出的摘要/separator、错误码与三个允许的响应头原值；不包含任何凭证值或凭证指纹，也不包含 `Set-Cookie` 等其他响应头。
+- 证据只放公开协议信息、解析结果、计算出的摘要/separator、错误码与三个允许的响应头原值（402 响应或付费响应各一组）；不包含任何凭证值或凭证指纹，也不包含 `Set-Cookie` 等其他响应头。
 
 ### 3.4 `checkChain` 数据流（只读 JSON-RPC）
 
@@ -134,7 +136,7 @@ scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, 
   │     ├─ error: catch DoctorOperationalError/其他 → status=error + { code, message }
   │     └─ 结果按 manifest 下标预分配，输出顺序稳定
   ├─ 聚合 summary（endpointsTotal/scanned/skipped/error/pass/warn/fail/verdict）
-  └─ ManifestScanReport（无时间戳；顶层 notEvaluated 固定 X402-016/017；每个 scanReport.notEvaluated 可另含 X402-019）
+  └─ ManifestScanReport（无时间戳；顶层 notEvaluated 固定 X402-016/017/020/021；每个 scanReport.notEvaluated 可另含 X402-019 或 X402-021，且因未支付扫描总是含 X402-020/021）
 ```
 
 - CLI 退出码：`fail > 0 || error > 0` → 1；否则 `--fail-on-warn && warn > 0` → 1；否则 0。CLI 级错误（文件/校验/选项/配置/base-url）→ 2。
@@ -158,7 +160,7 @@ buildManifestScanSarif(report) / buildScanSarif(report)
   └─ 有结果时 artifacts 列出对应 artifact URI
 ```
 
-- `X402-NET` 不属于 19 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。`X402-018/019` 的 warn 结果映射为 `level: "warning"`。
+- `X402-NET` 不属于 21 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。`X402-018..021` 的 warn 结果映射为 `level: "warning"`，其 `defaultConfiguration.level` 也为 `"warning"`。
 - 输出不含 pass；相同报告重复生成结果逐字节一致（fingerprint 稳定）。
 
 ## 4. 支付构造与验签
@@ -213,6 +215,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
   ├─ 无 PAYMENT-SIGNATURE / X-Payment → 402 + PAYMENT-REQUIRED（合规 challenge）
   │     ├─ weather/leaky：Cache-Control: no-store + ACAO: * + Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE
   │     ├─ sloppy：Cache-Control: public, max-age=60 + ACAO: *，故意无 Expose-Headers（X402-018/019 warn）
+  │     └─ 付费 200 响应：weather/leaky 重复合规头（X402-020/021 pass；leaky 因回显不评估）；sloppy 故意保持差头（X402-020/021 warn）
   ├─ decodePaymentPayload 失败 → 402 + 新 challenge（error: invalid_payment_payload）
   ├─ accepted 与当前 offered requirement 不一致 → 402 + 新 challenge（payment_requirements_mismatch）
   ├─ POST /v2/verify（同一 localhost 服务）
@@ -224,6 +227,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
   ├─ POST /v2/settle
   │     └─ 失败 → 502（无 PAYMENT-RESPONSE）
   └─ 200 + 上游 body + PAYMENT-RESPONSE: base64(settle JSON)
+        + Cache-Control: no-store + ACAO: * + Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE（sloppy 例外，见上）
 ```
 
 - 只有上游成功（<400）后才 settle，符合官方仓库 README 的“先确认上游成功，再结算”说明。
@@ -247,6 +251,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
   ├─ POST /v2/settle { x402Version: 1, paymentPayload, paymentRequirements: v2 等价 offeredRequirement() }
   │     └─ 失败 → 502（无 X-PAYMENT-RESPONSE）
   └─ 200 + 上游 body + X-PAYMENT-RESPONSE: base64(settle JSON，含 mock:true / simulated:true / 未上链说明)
+        + Cache-Control: no-store、ACAO: *、Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE（X402-020/021 pass）
 ```
 
 - `/v1/weather-v1` 与 v2 卖方共用同一 `MockState`：`/__mock/reset` 同时清空 v1 的已用 nonce、合成交易与观测记录。
@@ -266,9 +271,9 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`，使用带密钥的第三方 RPC 时请将报告视为敏感信息。`scan-manifest` 报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；每一跳都复用 `scanUrl` 的独立超时（默认 8000 ms，可配）与 128 KiB body 上限，端点错误结构化记录为 `FETCH_FAILED` 等而不抛出，`--concurrency` 限制在 1–16。
 11. **路径占位符不发畸形请求**：含未解析 `{name}` / `:name` 的端点直接 `skipped` 并记录结构化 `skipReason`，不会触发任何网络请求；替换值来自 `example_request.query` 且经 `encodeURIComponent` 编码。
 12. **SARIF 只报告非 pass 项**：`--format sarif` 不输出 pass；端点请求错误映射为合成 `X402-NET`（error）；manifest 路径规范化为 SARIF URI（绝对路径 → `file://`）。
-13. **响应头最小采集**：`scanUrl` 只从首次未支付响应读取 `cache-control`、`access-control-allow-origin`、`access-control-expose-headers` 三个非敏感头并放入 `RuleContext.responseHeaders`；不采集 `Set-Cookie`、`Authorization` 等其他响应头。`X402-018/019` 的证据只包含这三个头的原值与判定结果，`tests/header-hygiene.test.ts` 断言 `Set-Cookie` 值不会出现在报告中。
+13. **响应头最小采集**：`scanUrl` 只从首次未支付响应与付费回放响应分别读取 `cache-control`、`access-control-allow-origin`、`access-control-expose-headers` 三个非敏感头，放入 `RuleContext.responseHeaders`（018/019）与 `PaidProbeObservation.responseHeaders` / 报告 `paidProbe.responseHeaders`（020/021）；不采集 `Set-Cookie`、`Authorization` 等其他响应头。`X402-018..021` 的证据只包含这三个头的原值与判定结果，`tests/header-hygiene.test.ts` 与 `tests/paid-response-hygiene.test.ts` 断言 `Set-Cookie` 与凭证值不会出现在报告中。
 14. **v1 卖方不泄漏凭证**：`/v1/weather-v1` 发往 mock 上游的请求只带 `accept` 与服务端注入的 `x-mock-upstream-auth`，不转发 `X-Payment`；`/__mock/observations` 只记录头名与布尔值（`credentialHeaderNames`），不记录凭证值。v1 被拒/重放的 402 body 只含 `error`/`reason` 与公开 challenge 字段。
-15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018/019` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则与合成 `X402-NET` 为 `"error"`。
+15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018..021` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则与合成 `X402-NET` 为 `"error"`。
 
 ## 7. 扩展规则
 
@@ -277,7 +282,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 1. 在 `src/rules.ts` 的 `RULE_DEFINITIONS` 添加带稳定 ID、分组、`when` 与 summary 的条目。
 2. 实现评估器并注册到 `EVALUATORS`；返回 `null` 表示当前上下文不适用。
 3. 使用 `makeFinding(id, status, message, evidence)`，证据中不放凭证。
-4. 在 `tests/rules.test.ts` 增加 pass/warn/fail 分支测试；头部/响应头相关规则可放到 `tests/header-hygiene.test.ts`，并在 `tests/scanner.test.ts` 或 mock 测试中增加端到端测试。
+4. 在 `tests/rules.test.ts` 增加 pass/warn/fail 分支测试；402 头部/响应头相关规则可放到 `tests/header-hygiene.test.ts`，付费响应头相关规则可放到 `tests/paid-response-hygiene.test.ts`，并在 `tests/scanner.test.ts` 或 mock 测试中增加端到端测试。
 5. 更新 README 规则表与 `rules` 输出测试（ID 数量/顺序断言在 `tests/cli.test.ts`）。
 
 规则 ID 只增不改；更改语义时请新增 ID 或提升主版本。
