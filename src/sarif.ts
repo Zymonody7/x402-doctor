@@ -1,10 +1,10 @@
 /**
  * SARIF 2.1.0 output for GitHub code scanning / SARIF viewers.
  *
- * Rules map 1:1 from the stable `X402-001`..`X402-019` catalog for findings
+ * Rules map 1:1 from the stable `X402-001`..`X402-021` catalog for findings
  * that actually appear in a report (fail -> "error", warn -> "warning"; passes
  * are never emitted). Per-endpoint request failures in `scan-manifest` use the
- * synthetic rule id `X402-NET` (not part of the 19 protocol rules; documented
+ * synthetic rule id `X402-NET` (not part of the 21 protocol rules; documented
  * as an operational result).
  *
  * Locations point at the manifest file (for `scan-manifest`, line 1) or the
@@ -90,11 +90,11 @@ export const X402_NET_RULE: SarifRule = {
 };
 
 /**
- * X402-018 / X402-019 are warn-only heuristics, so their advertised default
+ * X402-018..X402-021 are warn-only heuristics, so their advertised default
  * SARIF level is "warning" rather than "error". Every other rule can fail and
  * keeps the "error" default.
  */
-const WARN_ONLY_RULE_IDS = new Set(['X402-018', 'X402-019']);
+const WARN_ONLY_RULE_IDS = new Set(['X402-018', 'X402-019', 'X402-020', 'X402-021']);
 
 function sarifRuleFromDefinition(definition: RuleDefinition): SarifRule {
   return {

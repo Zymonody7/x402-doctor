@@ -10,6 +10,7 @@ import {
 import {
   RULE_DEFINITIONS,
   evaluateRules,
+  paidHeaderHygieneGateReason,
   summarizeFindings,
   type PaidProbeObservation,
   type ResponseHeaderHygiene,
@@ -51,6 +52,8 @@ export interface ScanPaidProbeReport {
   paymentResponseSummary: Record<string, unknown> | null;
   echoDetected: boolean;
   echoLocations: string[];
+  /** Allow-listed non-sensitive headers from the paid response (null when unavailable). */
+  responseHeaders: ResponseHeaderHygiene | null;
   simulatedSettlement: boolean | null;
   onChainSettlementVerified: false;
 }
@@ -282,12 +285,35 @@ function decodePaymentResponseHeader(headerValue: string | null): {
   }
 }
 
+/**
+ * Only the three non-sensitive headers needed by the header hygiene rules
+ * (X402-018/019 on the unpaid 402 response, X402-020/021 on the paid success
+ * response) ever leave the fetch layer; Set-Cookie and other headers are
+ * deliberately ignored.
+ */
+function pickResponseHeaders(headers: Headers): ResponseHeaderHygiene {
+  return {
+    cacheControl: headers.get('cache-control'),
+    accessControlAllowOrigin: headers.get('access-control-allow-origin'),
+    accessControlExposeHeaders: headers.get('access-control-expose-headers'),
+  };
+}
+
 function notEvaluatedReason(
   definition: (typeof RULE_DEFINITIONS)[number],
   challengeParse: HttpChallengeParseResult,
   status: number,
   responseHeaders: ResponseHeaderHygiene | null | undefined,
+  paidProbe: PaidProbeObservation | null,
 ): string {
+  if (definition.id === 'X402-020' || definition.id === 'X402-021') {
+    const gateReason = paidHeaderHygieneGateReason(paidProbe);
+    if (gateReason) return gateReason;
+    if (definition.id === 'X402-021') {
+      return '付费成功响应未带 Access-Control-Allow-Origin（不适用浏览器跨域头暴露检查）';
+    }
+    return '未能评估付费成功响应的 Cache-Control';
+  }
   if (definition.when === 'paid-probe') {
     return '需要支付回放（--payment 或 --generate-payment）';
   }
@@ -467,6 +493,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
           paymentResponseDecodeError: null,
           simulationFlag: null,
           paidNetwork,
+          responseHeaders: pickResponseHeaders(paidResponse.headers),
         };
       } else {
         const fingerprints = extractCredentialFingerprints(credential);
@@ -497,6 +524,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
           paymentResponseDecodeError: decodedResponse.decodeError,
           simulationFlag,
           paidNetwork,
+          responseHeaders: pickResponseHeaders(paidResponse.headers),
         };
       }
     } catch (error) {
@@ -515,17 +543,12 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
         paymentResponseDecodeError: null,
         simulationFlag: null,
         paidNetwork,
+        responseHeaders: null,
       };
     }
   }
 
-  // Only the three non-sensitive headers needed by X402-018/019 ever leave
-  // the fetch layer; Set-Cookie and other headers are deliberately ignored.
-  const responseHeaders: ResponseHeaderHygiene = {
-    cacheControl: initialResponse.headers.get('cache-control'),
-    accessControlAllowOrigin: initialResponse.headers.get('access-control-allow-origin'),
-    accessControlExposeHeaders: initialResponse.headers.get('access-control-expose-headers'),
-  };
+  const responseHeaders = pickResponseHeaders(initialResponse.headers);
 
   const findings = evaluateRules({
     status: initialResponse.status,
@@ -539,7 +562,13 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
   const notEvaluated = RULE_DEFINITIONS.filter((definition) => !evaluatedIds.has(definition.id)).map(
     (definition) => ({
       id: definition.id,
-      reason: notEvaluatedReason(definition, challengeParse, initialResponse.status, responseHeaders),
+      reason: notEvaluatedReason(
+        definition,
+        challengeParse,
+        initialResponse.status,
+        responseHeaders,
+        paidProbe,
+      ),
     }),
   );
 
@@ -556,6 +585,7 @@ export async function scanUrl(options: ScanOptions): Promise<ScanReport> {
         paymentResponseSummary: summarizePaymentResponse(paidProbe.paymentResponse),
         echoDetected: paidProbe.echoDetected,
         echoLocations: paidProbe.echoLocations,
+        responseHeaders: paidProbe.responseHeaders ?? null,
         simulatedSettlement: paidProbe.simulationFlag,
         onChainSettlementVerified: false,
       }

@@ -133,6 +133,8 @@ const LEFTOVER_COLON_RE = /\/:[A-Za-z_][A-Za-z0-9_-]*(?=\/|$)/;
 export const MANIFEST_SCAN_NOT_EVALUATED: ReadonlyArray<{ id: string; reason: string }> = [
   { id: 'X402-016', reason: '需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证）' },
   { id: 'X402-017', reason: '需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证）' },
+  { id: 'X402-020', reason: '需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证）' },
+  { id: 'X402-021', reason: '需要支付回放（scan-manifest 仅发送未支付请求，不携带支付凭证）' },
 ];
 
 function primitiveToParam(value: unknown): string | null {

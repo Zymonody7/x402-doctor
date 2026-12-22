@@ -22,7 +22,7 @@ import { encodeBase64Utf8 } from './util/base64.ts';
  *   - clean seller:   /v1/weather  (strips credentials before mock upstream)
  *   - v1 seller:      /v1/weather-v1 (x402 v1 JSON body + X-Payment + X-PAYMENT-RESPONSE)
  *   - leaky seller:   /v1/leaky    (deliberately forwards/echoes credentials)
- *   - sloppy seller:  /v1/sloppy   (compliant challenge, poor 402 header hygiene)
+ *   - sloppy seller:  /v1/sloppy   (compliant challenge, poor 402 and paid-200 header hygiene)
  *   - broken seller:  /v1/broken   (deliberately non-compliant challenge)
  *   - mock upstream:  /__mock/upstream
  *   - observations:   /__mock/observations, POST /__mock/reset
@@ -257,8 +257,10 @@ export function startMockServer(options: MockOptions = {}): MockServer {
   });
 
   // Clean / leaky 402 responses expose the challenge to browsers and forbid
-  // shared caching (X402-018 / X402-019 pass). The sloppy seller deliberately
-  // omits Expose-Headers and sends a shared-cacheable Cache-Control (warn only).
+  // shared caching (X402-018 / X402-019 pass). The same headers are repeated on
+  // paid success 200 responses so X402-020 / X402-021 pass. The sloppy seller
+  // deliberately sends a shared-cacheable Cache-Control and omits
+  // Expose-Headers on both 402 and paid 200 responses (warn only).
   const COMPLIANT_HEADERS: Record<string, string | null> = {
     'cache-control': 'no-store',
     'Access-Control-Allow-Origin': '*',
@@ -655,6 +657,7 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
+        ...V1_COMPLIANT_HEADERS,
         'cache-control': 'no-store',
         'X-PAYMENT-RESPONSE': encodeBase64Utf8(JSON.stringify(settleObject)),
       },
@@ -787,11 +790,24 @@ export function startMockServer(options: MockOptions = {}): MockServer {
       );
     }
 
+    // Clean/leaky paid 200 responses repeat the compliant cache/CORS hygiene
+    // headers (X402-020/021 pass); sloppy deliberately keeps the same poor
+    // headers as its 402 response so the paid path warns as well.
+    const paidSuccessHeaderEntries: Array<[string, string]> = isSloppy
+      ? [
+          ['cache-control', 'public, max-age=60'],
+          ['Access-Control-Allow-Origin', '*'],
+        ]
+      : [
+          ['cache-control', 'no-store'],
+          ['Access-Control-Allow-Origin', '*'],
+          ['Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE'],
+        ];
     return new Response(upstreamText, {
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
+        ...Object.fromEntries(paidSuccessHeaderEntries),
         'PAYMENT-RESPONSE': encodeBase64Utf8(JSON.stringify(settleObject)),
       },
     });

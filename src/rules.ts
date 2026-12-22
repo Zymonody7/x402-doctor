@@ -54,6 +54,12 @@ export interface PaidProbeObservation {
   paymentResponseDecodeError: string | null;
   simulationFlag: boolean | null;
   paidNetwork: string | null;
+  /**
+   * Non-sensitive subset of the paid probe response headers (same three
+   * allow-listed names as the unpaid challenge response). Absent in legacy
+   * callers; null when the paid response could not be read.
+   */
+  responseHeaders?: ResponseHeaderHygiene | null;
 }
 
 /**
@@ -224,6 +230,22 @@ export const RULE_DEFINITIONS: readonly RuleDefinition[] = [
     when: 'always',
     summary:
       'Heuristic hygiene advice (not an x402 spec requirement): only when the 402 response sets Access-Control-Allow-Origin, Access-Control-Expose-Headers should explicitly list PAYMENT-REQUIRED (case-insensitive; * alone is not accepted). Warns when missing; never fails; not evaluated without ACAO.',
+  },
+  {
+    id: 'X402-020',
+    title: '付费成功响应 Cache-Control 禁止共享缓存付费内容',
+    group: 'headers',
+    when: 'paid-probe',
+    summary:
+      'Heuristic hygiene advice (not an x402 spec requirement): after a successful paid replay (2xx without credential echo), the paid response should set Cache-Control with no-store (best), no-cache or private and without public. Missing or public/max-age-only Cache-Control warns; this rule never fails.',
+  },
+  {
+    id: 'X402-021',
+    title: '带 ACAO 的付费成功响应通过 Expose-Headers 暴露支付响应头',
+    group: 'headers',
+    when: 'paid-probe',
+    summary:
+      'Heuristic hygiene advice (not an x402 spec requirement): after a successful paid replay (2xx without credential echo), only when the paid response sets Access-Control-Allow-Origin, Access-Control-Expose-Headers should explicitly list PAYMENT-RESPONSE for v2 (X-PAYMENT-RESPONSE for v1), case-insensitive; * alone is not accepted. Warns when missing; never fails; not evaluated without ACAO.',
   },
 ];
 
@@ -1174,108 +1196,163 @@ function parseHeaderTokenList(value: string): string[] {
     .filter((part) => part !== '');
 }
 
+type CacheControlReason =
+  | 'MISSING_CACHE_CONTROL'
+  | 'PROTECTED'
+  | 'PUBLIC_CONFLICT'
+  | 'PUBLIC_CACHEABLE'
+  | 'MAX_AGE_WITHOUT_PROTECTION'
+  | 'NO_PROTECTIVE_DIRECTIVE';
+
+interface CacheControlAssessment {
+  cacheControl: string | null;
+  directives: string[];
+  hasNoStore: boolean;
+  hasNoCache: boolean;
+  hasPrivate: boolean;
+  hasPublic: boolean;
+  hasMaxAge: boolean;
+  protectiveDirectivePresent: boolean;
+  protective: string | null;
+  reason: CacheControlReason;
+}
+
 /**
- * Heuristic cache hygiene for 402 challenges.
+ * Shared Cache-Control assessment for X402-018 (402 challenge) and X402-020
+ * (paid success response).
  *
  * Pass: includes no-store, no-cache or private AND does not include public.
  * Warn: missing/blank, includes public (including public combined with a
  * protective directive, which is contradictory), only max-age/s-maxage
  * without a protective directive, or no protective directive at all.
  */
-function evaluate018(ctx: RuleContext): RuleFinding | null {
-  const headers = ctx.responseHeaders;
-  if (!headers || ctx.status !== 402) return null;
-
-  const rawValue = headers.cacheControl;
+function assessCacheControl(rawValue: string | null): CacheControlAssessment {
   const trimmed = rawValue === null ? '' : rawValue.trim();
-  const guidance =
-    'Set Cache-Control: no-store on 402 challenge responses; avoid public or max-age without no-store/no-cache/private.';
-
   if (trimmed === '') {
-    return makeFinding(
-      'X402-018',
-      'warn',
-      '402 响应缺少 Cache-Control；建议设置 Cache-Control: no-store 以避免 challenge 被共享缓存',
-      {
-        cacheControl: rawValue,
-        reason: 'MISSING_CACHE_CONTROL',
-        directives: [],
-        hasNoStore: false,
-        hasNoCache: false,
-        hasPrivate: false,
-        hasPublic: false,
-        hasMaxAge: false,
-        protectiveDirectivePresent: false,
-        guidance,
-      },
-    );
+    return {
+      cacheControl: rawValue,
+      directives: [],
+      hasNoStore: false,
+      hasNoCache: false,
+      hasPrivate: false,
+      hasPublic: false,
+      hasMaxAge: false,
+      protectiveDirectivePresent: false,
+      protective: null,
+      reason: 'MISSING_CACHE_CONTROL',
+    };
   }
 
-  const directives = parseCacheControlDirectives(trimmed);
-  const names = new Set(directives.map((directive) => directive.name));
+  const parsed = parseCacheControlDirectives(trimmed);
+  const names = new Set(parsed.map((directive) => directive.name));
   const hasNoStore = names.has('no-store');
   const hasNoCache = names.has('no-cache');
   const hasPrivate = names.has('private');
   const hasPublic = names.has('public');
   const hasMaxAge = names.has('max-age') || names.has('s-maxage');
   const protectiveDirectivePresent = hasNoStore || hasNoCache || hasPrivate;
-  const evidence = {
+  const protective = protectiveDirectivePresent
+    ? [hasNoStore ? 'no-store' : null, hasNoCache ? 'no-cache' : null, hasPrivate ? 'private' : null]
+        .filter((name): name is string => name !== null)
+        .join('/')
+    : null;
+
+  let reason: CacheControlReason;
+  if (protectiveDirectivePresent && !hasPublic) reason = 'PROTECTED';
+  else if (hasPublic && protectiveDirectivePresent) reason = 'PUBLIC_CONFLICT';
+  else if (hasPublic) reason = 'PUBLIC_CACHEABLE';
+  else if (hasMaxAge) reason = 'MAX_AGE_WITHOUT_PROTECTION';
+  else reason = 'NO_PROTECTIVE_DIRECTIVE';
+
+  return {
     cacheControl: rawValue,
-    directives: directives.map((directive) => directive.name),
+    directives: parsed.map((directive) => directive.name),
     hasNoStore,
     hasNoCache,
     hasPrivate,
     hasPublic,
     hasMaxAge,
     protectiveDirectivePresent,
+    protective,
+    reason,
+  };
+}
+
+function cacheControlEvidence(
+  assessment: CacheControlAssessment,
+  guidance: string,
+): Record<string, unknown> {
+  return {
+    cacheControl: assessment.cacheControl,
+    directives: assessment.directives,
+    hasNoStore: assessment.hasNoStore,
+    hasNoCache: assessment.hasNoCache,
+    hasPrivate: assessment.hasPrivate,
+    hasPublic: assessment.hasPublic,
+    hasMaxAge: assessment.hasMaxAge,
+    protectiveDirectivePresent: assessment.protectiveDirectivePresent,
+    reason: assessment.reason,
     guidance,
   };
+}
 
-  if (protectiveDirectivePresent && !hasPublic) {
-    const protective = [
-      hasNoStore ? 'no-store' : null,
-      hasNoCache ? 'no-cache' : null,
-      hasPrivate ? 'private' : null,
-    ]
-      .filter((name): name is string => name !== null)
-      .join('/');
-    return makeFinding(
-      'X402-018',
-      'pass',
-      `402 响应 Cache-Control 含 ${protective}，不允许共享缓存 challenge`,
-      { ...evidence, reason: 'PROTECTED' },
-    );
-  }
-  if (hasPublic && protectiveDirectivePresent) {
-    return makeFinding(
-      'X402-018',
-      'warn',
-      '402 响应 Cache-Control 同时包含 public 与 no-store/no-cache/private，缓存语义冲突',
-      { ...evidence, reason: 'PUBLIC_CONFLICT' },
-    );
-  }
-  if (hasPublic) {
-    return makeFinding(
-      'X402-018',
-      'warn',
-      '402 响应 Cache-Control 含 public，challenge 可能被共享缓存',
-      { ...evidence, reason: 'PUBLIC_CACHEABLE' },
-    );
-  }
-  if (hasMaxAge) {
-    return makeFinding(
-      'X402-018',
-      'warn',
-      '402 响应 Cache-Control 使用 max-age/s-maxage 且缺少 no-store/no-cache/private，challenge 可能被缓存',
-      { ...evidence, reason: 'MAX_AGE_WITHOUT_PROTECTION' },
-    );
-  }
-  return makeFinding(
-    'X402-018',
-    'warn',
-    '402 响应 Cache-Control 缺少 no-store/no-cache/private，缓存策略不明确',
-    { ...evidence, reason: 'NO_PROTECTIVE_DIRECTIVE' },
+/**
+ * Heuristic cache hygiene for 402 challenges.
+ */
+function evaluate018(ctx: RuleContext): RuleFinding | null {
+  const headers = ctx.responseHeaders;
+  if (!headers || ctx.status !== 402) return null;
+
+  const assessment = assessCacheControl(headers.cacheControl);
+  const evidence = cacheControlEvidence(
+    assessment,
+    'Set Cache-Control: no-store on 402 challenge responses; avoid public or max-age without no-store/no-cache/private.',
   );
+
+  switch (assessment.reason) {
+    case 'MISSING_CACHE_CONTROL':
+      return makeFinding(
+        'X402-018',
+        'warn',
+        '402 响应缺少 Cache-Control；建议设置 Cache-Control: no-store 以避免 challenge 被共享缓存',
+        evidence,
+      );
+    case 'PROTECTED':
+      return makeFinding(
+        'X402-018',
+        'pass',
+        `402 响应 Cache-Control 含 ${assessment.protective}，不允许共享缓存 challenge`,
+        evidence,
+      );
+    case 'PUBLIC_CONFLICT':
+      return makeFinding(
+        'X402-018',
+        'warn',
+        '402 响应 Cache-Control 同时包含 public 与 no-store/no-cache/private，缓存语义冲突',
+        evidence,
+      );
+    case 'PUBLIC_CACHEABLE':
+      return makeFinding(
+        'X402-018',
+        'warn',
+        '402 响应 Cache-Control 含 public，challenge 可能被共享缓存',
+        evidence,
+      );
+    case 'MAX_AGE_WITHOUT_PROTECTION':
+      return makeFinding(
+        'X402-018',
+        'warn',
+        '402 响应 Cache-Control 使用 max-age/s-maxage 且缺少 no-store/no-cache/private，challenge 可能被缓存',
+        evidence,
+      );
+    case 'NO_PROTECTIVE_DIRECTIVE':
+      return makeFinding(
+        'X402-018',
+        'warn',
+        '402 响应 Cache-Control 缺少 no-store/no-cache/private，缓存策略不明确',
+        evidence,
+      );
+  }
 }
 
 /**
@@ -1342,6 +1419,190 @@ function evaluate019(ctx: RuleContext): RuleFinding | null {
   );
 }
 
+type PaidSuccessHeaderAccess =
+  | { ok: true; probe: PaidProbeObservation; headers: ResponseHeaderHygiene }
+  | { ok: false; reason: string };
+
+/**
+ * Gate shared by X402-020 / X402-021 and by the scanner's notEvaluated reasons.
+ * Paid response header hygiene is only evaluated after a paid probe actually
+ * received a 2xx response with no credential echo and readable allow-listed
+ * headers.
+ */
+export function accessPaidSuccessHeaders(
+  probe: PaidProbeObservation | null | undefined,
+): PaidSuccessHeaderAccess {
+  if (!probe || !probe.attempted) {
+    return { ok: false, reason: '需要支付回放（--payment 或 --generate-payment）' };
+  }
+  if (probe.fetchError) {
+    return { ok: false, reason: `支付回放请求失败，未获得付费响应头：${probe.fetchError}` };
+  }
+  if (probe.status === null) {
+    return { ok: false, reason: '支付回放未返回 HTTP 状态' };
+  }
+  if (probe.status < 200 || probe.status >= 300) {
+    return { ok: false, reason: `支付回放返回 HTTP ${probe.status}，不是 2xx 成功响应` };
+  }
+  if (probe.echoDetected) {
+    const locations = probe.echoLocations.length > 0 ? probe.echoLocations.join(', ') : '未知位置';
+    return {
+      ok: false,
+      reason: `支付回放检测到凭证回显（${locations}），不评估付费成功响应头卫生`,
+    };
+  }
+  if (!probe.responseHeaders) {
+    return { ok: false, reason: '未能读取支付回放响应的非敏感响应头' };
+  }
+  return { ok: true, probe, headers: probe.responseHeaders };
+}
+
+/** Null when X402-020/021 are eligible to run; otherwise the notEvaluated reason. */
+export function paidHeaderHygieneGateReason(
+  probe: PaidProbeObservation | null | undefined,
+): string | null {
+  const access = accessPaidSuccessHeaders(probe);
+  return access.ok ? null : access.reason;
+}
+
+/**
+ * Heuristic cache hygiene for paid success (2xx) responses.
+ * Same assessment as X402-018; never fails.
+ */
+function evaluate020(ctx: RuleContext): RuleFinding | null {
+  const access = accessPaidSuccessHeaders(ctx.paidProbe);
+  if (!access.ok) return null;
+
+  const assessment = assessCacheControl(access.headers.cacheControl);
+  const evidence = {
+    ...cacheControlEvidence(
+      assessment,
+      'Set Cache-Control: no-store on paid success responses; avoid public or max-age without no-store/no-cache/private.',
+    ),
+    responseStatus: access.probe.status,
+  };
+
+  switch (assessment.reason) {
+    case 'MISSING_CACHE_CONTROL':
+      return makeFinding(
+        'X402-020',
+        'warn',
+        '付费成功响应缺少 Cache-Control；建议设置 Cache-Control: no-store 以避免付费内容被共享缓存',
+        evidence,
+      );
+    case 'PROTECTED':
+      return makeFinding(
+        'X402-020',
+        'pass',
+        `付费成功响应 Cache-Control 含 ${assessment.protective}，不允许共享缓存付费内容`,
+        evidence,
+      );
+    case 'PUBLIC_CONFLICT':
+      return makeFinding(
+        'X402-020',
+        'warn',
+        '付费成功响应 Cache-Control 同时包含 public 与 no-store/no-cache/private，缓存语义冲突',
+        evidence,
+      );
+    case 'PUBLIC_CACHEABLE':
+      return makeFinding(
+        'X402-020',
+        'warn',
+        '付费成功响应 Cache-Control 含 public，付费内容可能被共享缓存',
+        evidence,
+      );
+    case 'MAX_AGE_WITHOUT_PROTECTION':
+      return makeFinding(
+        'X402-020',
+        'warn',
+        '付费成功响应 Cache-Control 使用 max-age/s-maxage 且缺少 no-store/no-cache/private，付费内容可能被缓存',
+        evidence,
+      );
+    case 'NO_PROTECTIVE_DIRECTIVE':
+      return makeFinding(
+        'X402-020',
+        'warn',
+        '付费成功响应 Cache-Control 缺少 no-store/no-cache/private，缓存策略不明确',
+        evidence,
+      );
+  }
+}
+
+/**
+ * The paid settlement header a browser payer needs to read, per x402 version:
+ * v2 reads PAYMENT-RESPONSE, v1 reads X-PAYMENT-RESPONSE (same convention as
+ * X402-017). Kept strict: exposing only PAYMENT-RESPONSE on a v1 response does
+ * not satisfy X402-021 because the v1 header name is X-PAYMENT-RESPONSE.
+ */
+function requiredPaidResponseHeader(probe: PaidProbeObservation): string {
+  const label =
+    probe.paymentResponseHeaderName ??
+    (probe.headerName === 'X-Payment' ? 'X-PAYMENT-RESPONSE' : 'PAYMENT-RESPONSE');
+  return label.toUpperCase();
+}
+
+/**
+ * Heuristic CORS exposure hygiene for paid success (2xx) responses.
+ * Only applicable when the paid response carries a non-empty ACAO. Requires
+ * the version-appropriate settlement header token explicitly (case-insensitive,
+ * comma-separated); `*` alone warns. Never fails.
+ */
+function evaluate021(ctx: RuleContext): RuleFinding | null {
+  const access = accessPaidSuccessHeaders(ctx.paidProbe);
+  if (!access.ok) return null;
+
+  const acaoRaw = access.headers.accessControlAllowOrigin;
+  if (acaoRaw === null || acaoRaw.trim() === '') return null;
+
+  const requiredHeader = requiredPaidResponseHeader(access.probe);
+  const exposeRaw = access.headers.accessControlExposeHeaders;
+  const exposedHeaders = exposeRaw === null ? [] : parseHeaderTokenList(exposeRaw);
+  const wildcardPresent = exposedHeaders.includes('*');
+  const paymentResponseExposed = exposedHeaders.includes(requiredHeader.toLowerCase());
+  const evidence = {
+    accessControlAllowOrigin: acaoRaw,
+    accessControlExposeHeaders: exposeRaw,
+    exposedHeaders,
+    requiredExposedHeader: requiredHeader,
+    paymentResponseExposed,
+    wildcardPresent,
+    wildcardAccepted: false,
+    responseStatus: access.probe.status,
+    guidance: `When the paid success response sets Access-Control-Allow-Origin, explicitly list ${requiredHeader} in Access-Control-Expose-Headers.`,
+  };
+
+  if (paymentResponseExposed) {
+    return makeFinding(
+      'X402-021',
+      'pass',
+      `付费成功响应通过 Access-Control-Expose-Headers 显式暴露了 ${requiredHeader}`,
+      { ...evidence, reason: 'PAYMENT_RESPONSE_EXPOSED' },
+    );
+  }
+  if (wildcardPresent) {
+    return makeFinding(
+      'X402-021',
+      'warn',
+      `Access-Control-Expose-Headers 仅使用 * 通配；带凭证跨域场景不保证生效，建议显式列出 ${requiredHeader}`,
+      { ...evidence, reason: 'WILDCARD_ONLY' },
+    );
+  }
+  if (exposeRaw === null || exposedHeaders.length === 0) {
+    return makeFinding(
+      'X402-021',
+      'warn',
+      `付费成功响应设置了 Access-Control-Allow-Origin 但缺少 Access-Control-Expose-Headers: ${requiredHeader}`,
+      { ...evidence, reason: 'MISSING_EXPOSE_HEADERS' },
+    );
+  }
+  return makeFinding(
+    'X402-021',
+    'warn',
+    `Access-Control-Expose-Headers 未包含 ${requiredHeader}，浏览器跨域脚本无法读取付费响应头`,
+    { ...evidence, reason: 'PAYMENT_RESPONSE_NOT_EXPOSED' },
+  );
+}
+
 type Evaluator = (ctx: RuleContext, config: DoctorConfig) => RuleFinding | null;
 
 const EVALUATORS: Record<string, Evaluator> = {
@@ -1364,6 +1625,8 @@ const EVALUATORS: Record<string, Evaluator> = {
   'X402-017': (ctx) => evaluate017(ctx),
   'X402-018': (ctx) => evaluate018(ctx),
   'X402-019': (ctx) => evaluate019(ctx),
+  'X402-020': (ctx) => evaluate020(ctx),
+  'X402-021': (ctx) => evaluate021(ctx),
 };
 
 /** Run all applicable rules in stable ID order. */
