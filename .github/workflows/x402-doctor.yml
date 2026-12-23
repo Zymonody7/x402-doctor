@@ -37,6 +37,8 @@ jobs:
         run: bun test
       - name: Validate the example service manifest
         run: bun src/cli.ts check-manifest examples/service.yaml
+      - name: Validate the example manifest catalog (offline)
+        run: bun src/cli.ts check-catalog examples
 
   scan:
     name: Scan seller endpoint (manual dispatch)

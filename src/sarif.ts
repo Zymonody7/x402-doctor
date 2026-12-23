@@ -11,6 +11,7 @@
  * scanned URL (for single `scan`), with the endpoint details in `properties`.
  */
 import { keccak256Hex } from './crypto/keccak.ts';
+import type { CatalogReport } from './check-catalog.ts';
 import { RULE_DEFINITIONS, type RuleDefinition, type RuleFinding } from './rules.ts';
 import type { ManifestScanReport } from './scan-manifest.ts';
 import type { ScanReport } from './scanner.ts';
@@ -145,18 +146,125 @@ function locationForUri(uri: string): SarifResult['locations'] {
   ];
 }
 
+/**
+ * Manifest validation rule metadata for `check-catalog --format sarif`.
+ * These are the stable `MF-*` codes emitted by `src/manifest.ts`; they are
+ * schema-validation codes, not X402 protocol rules.
+ */
+export const MANIFEST_SARIF_RULES: readonly SarifRule[] = [
+  {
+    id: 'MF-PARSE',
+    name: 'MF-PARSE',
+    shortDescription: { text: 'manifest 无法解析（YAML 语法错误或为空）' },
+    fullDescription: {
+      text: 'The manifest is empty or is not valid YAML, so no schema fields could be checked.',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'manifest', title: 'manifest 无法解析（YAML 语法错误或为空）' },
+  },
+  {
+    id: 'MF-TYPE',
+    name: 'MF-TYPE',
+    shortDescription: { text: 'manifest 字段类型错误' },
+    fullDescription: {
+      text: 'The manifest root or a field has the wrong YAML/JSON type (for example a list instead of an object).',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'manifest', title: 'manifest 字段类型错误' },
+  },
+  {
+    id: 'MF-REQUIRED',
+    name: 'MF-REQUIRED',
+    shortDescription: { text: 'manifest 缺少必填字段' },
+    fullDescription: {
+      text: 'A field required by the Kite service schema is missing (including conditional requirements such as base_url for testnet/live).',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'manifest', title: 'manifest 缺少必填字段' },
+  },
+  {
+    id: 'MF-VALUE',
+    name: 'MF-VALUE',
+    shortDescription: { text: 'manifest 字段取值非法' },
+    fullDescription: {
+      text: 'A manifest field violates the Kite service schema constraints (pattern, length, enum, count or format).',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'manifest', title: 'manifest 字段取值非法' },
+  },
+  {
+    id: 'MF-CONDITIONAL',
+    name: 'MF-CONDITIONAL',
+    shortDescription: { text: 'manifest status/network 条件约束不满足' },
+    fullDescription: {
+      text: 'A conditional schema rule failed: status live requires network eip155:2366 and status testnet requires network eip155:2368.',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'manifest', title: 'manifest status/network 条件约束不满足' },
+  },
+  {
+    id: 'MF-UNKNOWN-KEY',
+    name: 'MF-UNKNOWN-KEY',
+    shortDescription: { text: 'manifest 含未知键' },
+    fullDescription: {
+      text: 'The manifest contains a key that is not allowed by the Kite service schema.',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'manifest', title: 'manifest 含未知键' },
+  },
+];
+
+/** Catalog-level finding rule metadata (duplicate names, heuristic path/name mismatch). */
+export const CATALOG_SARIF_RULES: readonly SarifRule[] = [
+  {
+    id: 'CATALOG-DUPLICATE-NAME',
+    name: 'CATALOG-DUPLICATE-NAME',
+    shortDescription: { text: '目录内多个 manifest 使用相同的服务名' },
+    fullDescription: {
+      text: 'More than one manifest in the catalog declares the same name. Service names must be unique within a catalog.',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'error' },
+    properties: { group: 'catalog', title: '目录内多个 manifest 使用相同的服务名' },
+  },
+  {
+    id: 'CATALOG-NAME-PATH-MISMATCH',
+    name: 'CATALOG-NAME-PATH-MISMATCH',
+    shortDescription: { text: 'manifest 所在目录名与服务名不一致（启发式警告）' },
+    fullDescription: {
+      text: 'A valid manifest lives in a directory whose name differs from its name field. The official convention is services/<name>/service.yaml; this is a heuristic warning, not an x402 or schema requirement.',
+    },
+    helpUri: SARIF_HELP_URI,
+    defaultConfiguration: { level: 'warning' },
+    properties: { group: 'catalog', heuristic: true, title: 'manifest 所在目录名与服务名不一致（启发式警告）' },
+  },
+];
+
+const CATALOG_RULE_POOL: readonly SarifRule[] = [...MANIFEST_SARIF_RULES, ...CATALOG_SARIF_RULES];
+
 function finalizeLog(
   automationId: string,
   usedRuleIds: Set<string>,
   results: SarifResult[],
   artifacts?: Array<{ location: { uri: string } }>,
+  extraRules: readonly SarifRule[] = [],
 ): SarifLog {
   const rules: SarifRule[] = RULE_DEFINITIONS.filter((definition) =>
     usedRuleIds.has(definition.id),
   ).map(sarifRuleFromDefinition);
   if (usedRuleIds.has(X402_NET_RULE_ID)) rules.push(X402_NET_RULE);
-
   const indexById = new Map(rules.map((rule, index) => [rule.id, index]));
+  for (const rule of extraRules) {
+    if (!usedRuleIds.has(rule.id) || indexById.has(rule.id)) continue;
+    indexById.set(rule.id, rules.length);
+    rules.push(rule);
+  }
   for (const result of results) {
     const index = indexById.get(result.ruleId);
     if (index !== undefined) result.ruleIndex = index;
@@ -287,6 +395,91 @@ export function buildScanSarif(report: ScanReport): SarifLog {
   }
   const artifacts = results.length > 0 ? [{ location: { uri } }] : undefined;
   return finalizeLog('x402-doctor/scan', usedRuleIds, results, artifacts);
+}
+
+/**
+ * Build a SARIF 2.1.0 log for a `check-catalog` report.
+ *
+ * Only manifest errors/warnings and catalog-level findings are emitted (passing
+ * manifests produce no results). Every result points at the manifest's path
+ * relative to the catalog directory with `region.startLine: 1` (manifest
+ * issues carry a JSONPath, not a source line). Duplicate-name findings point
+ * at the first involved manifest and list every involved file in properties.
+ */
+export function buildCatalogSarif(report: CatalogReport): SarifLog {
+  const results: SarifResult[] = [];
+  const usedRuleIds = new Set<string>();
+  const artifactUris: string[] = [];
+
+  const addArtifact = (uri: string): void => {
+    if (!artifactUris.includes(uri)) artifactUris.push(uri);
+  };
+
+  for (const file of report.files) {
+    const uri = toSarifUri(file.file);
+    const issueGroups: Array<{ issue: (typeof file.errors)[number]; level: 'error' | 'warning' }> = [
+      ...file.errors.map((issue) => ({ issue, level: 'error' as const })),
+      ...file.warnings.map((issue) => ({ issue, level: 'warning' as const })),
+    ];
+    for (const { issue, level } of issueGroups) {
+      usedRuleIds.add(issue.code);
+      addArtifact(uri);
+      results.push({
+        ruleId: issue.code,
+        level,
+        message: {
+          text: `[${file.file}] ${issue.path}: ${issue.message}`,
+        },
+        locations: locationForUri(uri),
+        properties: {
+          manifestFile: file.file,
+          name: file.name,
+          code: issue.code,
+          path: issue.path,
+          status: level,
+        },
+        partialFingerprints: {
+          [SARIF_FINGERPRINT_KEY]: sarifFingerprint({
+            ruleId: issue.code,
+            file: file.file,
+            path: issue.path,
+            message: issue.message,
+          }),
+        },
+      });
+    }
+  }
+
+  for (const finding of report.catalogFindings) {
+    const primaryUri = toSarifUri(finding.files[0] ?? '');
+    const level: SarifLevel = finding.severity === 'error' ? 'error' : 'warning';
+    usedRuleIds.add(finding.code);
+    addArtifact(primaryUri);
+    results.push({
+      ruleId: finding.code,
+      level,
+      message: { text: finding.message },
+      locations: locationForUri(primaryUri),
+      properties: {
+        code: finding.code,
+        severity: finding.severity,
+        name: finding.name,
+        files: [...finding.files],
+        status: finding.severity,
+      },
+      partialFingerprints: {
+        [SARIF_FINGERPRINT_KEY]: sarifFingerprint({
+          ruleId: finding.code,
+          name: finding.name,
+          files: finding.files,
+        }),
+      },
+    });
+  }
+
+  const artifacts =
+    artifactUris.length > 0 ? artifactUris.map((uri) => ({ location: { uri } })) : undefined;
+  return finalizeLog('x402-doctor/check-catalog', usedRuleIds, results, artifacts, CATALOG_RULE_POOL);
 }
 
 export function formatSarifLog(log: SarifLog): string {

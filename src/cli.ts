@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import {
   ConfigError,
   DEFAULT_CONFIG,
@@ -7,6 +7,11 @@ import {
   type DoctorConfig,
   type KiteNetwork,
 } from './config.ts';
+import {
+  checkCatalog,
+  formatCatalogHumanReport,
+  formatCatalogJsonReport,
+} from './check-catalog.ts';
 import { DoctorOperationalError } from './errors.ts';
 import {
   DEFAULT_CHAIN_CHECK_NETWORK,
@@ -25,7 +30,12 @@ import { checkManifestFile, type ManifestCheckResult } from './manifest.ts';
 import { startMockServer } from './mock.ts';
 import { formatHumanReport, formatJsonReport } from './report.ts';
 import { RULE_DEFINITIONS } from './rules.ts';
-import { buildManifestScanSarif, buildScanSarif, formatSarifLog } from './sarif.ts';
+import {
+  buildCatalogSarif,
+  buildManifestScanSarif,
+  buildScanSarif,
+  formatSarifLog,
+} from './sarif.ts';
 import {
   DEFAULT_SCAN_MANIFEST_CONCURRENCY,
   DEFAULT_SCAN_MANIFEST_TIMEOUT_MS,
@@ -52,6 +62,7 @@ USAGE
   x402-doctor scan <url> [options]
   x402-doctor mock [options]
   x402-doctor check-manifest <service.yaml> [--format human|json]
+  x402-doctor check-catalog <dir> [options]
   x402-doctor scan-manifest <service.yaml> [options]
   x402-doctor facilitator [--url <url>] [options]
   x402-doctor chain-check [--network <net>] [--rpc <url>] [options]
@@ -68,6 +79,12 @@ SCAN OPTIONS
   --method <GET|POST|PUT|PATCH|DELETE>
                            HTTP method for probe requests (default GET; no request body is sent)
   --config <file>          JSON config overrides (chains, v1Aliases, supportedSchemes)
+
+CHECK-CATALOG OPTIONS (OFFLINE — validates every service.yaml / *.service.yaml under <dir>)
+  --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout
+  --fail-on-warn           exit 1 when manifest or catalog warnings exist
+  --help                   show check-catalog help
 
 SCAN-MANIFEST OPTIONS (LIVE READ-ONLY UNPAID BATCH — requests every endpoint in the manifest)
   --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
@@ -104,13 +121,16 @@ CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId/eth_call/eth_getCode/eth
 
 EXIT CODES
   0  no failed rules (warnings allowed unless --fail-on-warn)
-  1  at least one failed rule, an invalid manifest (check-manifest), or a
-     scan-manifest endpoint error
-  2  usage, network, file, invalid manifest (scan-manifest) or offline
-     payment-generation error
+  1  at least one failed rule, an invalid manifest (check-manifest), a
+     failing catalog (check-catalog: any invalid manifest or duplicate name),
+     or a scan-manifest endpoint error
+  2  usage, network, file, directory, invalid manifest (scan-manifest),
+     empty catalog (check-catalog) or offline payment-generation error
 
 SCOPE
-  scan/mock/check-manifest/rules are offline and never broadcast a transaction.
+  scan/mock/check-manifest/check-catalog/rules are offline and never broadcast
+  a transaction. check-catalog only reads local manifest files and sends no
+  network requests.
   scan-manifest performs live read-only UNPAID requests to manifest endpoints
   (never sends payment credentials, calls /verify or /settle, signs or
   broadcasts); it proves nothing about on-chain settlement.
@@ -176,6 +196,35 @@ Examples:
   x402-doctor scan-manifest examples/service.yaml
   x402-doctor scan-manifest service.yaml --format json --concurrency 2
   x402-doctor scan-manifest service.yaml --format sarif --include-reports
+`;
+
+const CHECK_CATALOG_HELP = `x402-doctor check-catalog <dir> [options]
+
+Recursively finds service manifests named service.yaml or *.service.yaml under
+<dir> (skipping .git and node_modules), validates each with the same rules as
+check-manifest, and reports per-file results plus a summary. Purely local and
+offline: no network requests are sent.
+
+Catalog-level findings (not X402 protocol rules):
+  CATALOG-DUPLICATE-NAME (error)    the same service name is used by more than one manifest
+  CATALOG-NAME-PATH-MISMATCH (warn) a valid manifest's parent directory differs from its name
+                                    (heuristic; convention is <name>/service.yaml)
+
+  --format human|json|sarif  human report (default), machine-readable JSON or SARIF 2.1.0
+  --out <file>               write the report to <file> instead of stdout
+  --fail-on-warn             exit 1 when warnings exist (default: only failures exit 1)
+
+Exit codes: 0 all manifests valid and no catalog error (warnings allowed unless
+--fail-on-warn), 1 any invalid manifest or catalog-level error (e.g. duplicate
+name), 2 usage / missing or unreadable directory / no manifests found / output
+write error / unreadable manifest. With --format json|sarif, operational errors
+are printed to stdout as { "error": { "code", "message" } }.
+
+Examples:
+  x402-doctor check-catalog services/
+  x402-doctor check-catalog services/ --format json --out catalog-report.json
+  x402-doctor check-catalog services/ --format sarif --out x402-catalog.sarif
+  x402-doctor check-catalog services/ --fail-on-warn
 `;
 
 const MOCK_HELP = `x402-doctor mock [options]   (LOCAL MOCK ONLY)
@@ -544,6 +593,51 @@ function formatManifestHuman(result: ManifestCheckResult): string {
   return `${lines.join('\n')}\n`;
 }
 
+function runCheckCatalog(args: string[]): number {
+  const parsed = parseArgs(args, ['format', 'out'], ['fail-on-warn', 'help']);
+  if (parsed.flags.has('help')) {
+    process.stdout.write(CHECK_CATALOG_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 1) {
+    throw new CliUsageError('check-catalog requires exactly one <dir> path');
+  }
+  const format = parseFormatWithSarif(parsed.values.format);
+  const failOnWarn = parsed.flags.has('fail-on-warn');
+  try {
+    const report = checkCatalog({ directory: parsed.positionals[0], failOnWarn });
+    let output: string;
+    if (format === 'sarif') {
+      output = `${formatSarifLog(buildCatalogSarif(report))}\n`;
+    } else if (format === 'json') {
+      output = `${formatCatalogJsonReport(report)}\n`;
+    } else {
+      output = formatCatalogHumanReport(report);
+    }
+    if (parsed.values.out !== undefined) {
+      try {
+        writeFileSync(parsed.values.out, output, 'utf8');
+      } catch (error) {
+        throw new DoctorOperationalError(
+          'OUTPUT_WRITE_FAILED',
+          `could not write report to ${parsed.values.out}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    } else {
+      process.stdout.write(output);
+    }
+    if (report.summary.verdict === 'fail') return 1;
+    const totalWarnings = report.summary.warnings + report.summary.catalogWarnings;
+    if (failOnWarn && totalWarnings > 0) return 1;
+    return 0;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
 function runCheckManifest(args: string[]): number {
   const parsed = parseArgs(args, ['format'], ['help']);
   if (parsed.flags.has('help')) {
@@ -745,6 +839,8 @@ export async function main(argv: string[]): Promise<number> {
         return await runMock(argv.slice(1));
       case 'check-manifest':
         return runCheckManifest(argv.slice(1));
+      case 'check-catalog':
+        return runCheckCatalog(argv.slice(1));
       case 'scan-manifest':
         return await runScanManifest(argv.slice(1));
       case 'facilitator':
