@@ -4,7 +4,7 @@
 
 ## 1. 设计目标
 
-1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`rules` 不访问外部网络；三个显式联网命令 `facilitator`、`chain-check` 与 `scan-manifest` 仅在用户运行时访问外部 HTTP/RPC，且均为只读（`scan-manifest` 仅发送未支付请求）。
+1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不访问外部网络；三个显式联网命令 `facilitator`、`chain-check` 与 `scan-manifest` 仅在用户运行时访问外部 HTTP/RPC，且均为只读（`scan-manifest` 仅发送未支付请求）。
 2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-021`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。`X402-018/019` 是 402 响应头部卫生的 warn-only 启发式建议，`X402-020/021` 是付费成功（2xx、无凭证回显）响应头部卫生的 warn-only 启发式建议（均非官方规范）。
 3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
 4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
@@ -24,10 +24,11 @@
 | `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult` / `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、`checkChain`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）与人类/JSON 报告格式化；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
-| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET`）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`。 |
+| `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
+| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 与 `CATALOG-NAME-PATH-MISMATCH` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` 复用；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）与退出码/JSON 错误输出。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）、`--out` 文件输出与退出码/JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -143,24 +144,59 @@ scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, 
 - `--include-reports` 才嵌入每个端点的完整 `ScanReport`；默认只嵌 `findings[]` 与 `scanSummary`。
 - `--base-url` 是显式覆盖（本地 mock / 预发），报告 `target.base_url_source = "override"`。
 
-### 3.6 SARIF 2.1.0 映射
+### 3.6 `checkCatalog` 数据流（目录级 manifest 校验，纯本地）
 
 ```
-buildManifestScanSarif(report) / buildScanSarif(report)
+checkCatalog({ directory, failOnWarn })
+  ├─ assertCatalogDirectory(directory)
+  │     ├─ statSync ENOENT/ENOTDIR → DIRECTORY_NOT_FOUND（exit 2）
+  │     ├─ 非目录 → NOT_A_DIRECTORY（exit 2）
+  │     └─ 其他访问错误 → DIRECTORY_READ_FAILED（exit 2）
+  ├─ discoverManifestFiles(directory)
+  │     ├─ readdirSync({withFileTypes}) 递归；跳过 .git 与 node_modules；不跟随符号链接目录
+  │     ├─ 仅收集文件名 service.yaml 或 *.service.yaml（大小写不敏感）
+  │     ├─ 读取失败 → DIRECTORY_READ_FAILED
+  │     └─ 相对路径转 forward slash + 按 code unit 字典序排序；0 个 → CATALOG_EMPTY（exit 2）
+  ├─ 对每个文件 parseManifestFile(abs)（复用 manifest.ts 的同一套规则，不新增 schema 规则）
+  │     ├─ 相对路径、ok、name/status/network、base_url（仅有效 manifest 的 ParsedManifest 提供，否则 null）
+  │     └─ errors[] / warnings[] / summary{errors,warnings}；文件不可读 → FILE_READ_FAILED（exit 2）
+  ├─ buildCatalogFindings(files)
+  │     ├─ CATALOG-DUPLICATE-NAME（severity error）：按 name 分组（含无效 manifest 中可读到的 name），
+  │     │    组内文件数 > 1 → 每个重复 name 一条，files 按路径排序；按 name 字典序输出
+  │     └─ CATALOG-NAME-PATH-MISMATCH（severity warning，启发式）：仅对 ok 且 name 非空的 manifest，
+  │          相对路径有父目录且父目录最后一段 ≠ name → 一条；按文件顺序输出
+  ├─ summary：filesTotal/filesPass/filesFail/errors/warnings/catalogFindings/catalogErrors/catalogWarnings
+  │     verdict = fail 当且仅当 filesFail > 0 || catalogErrors > 0，否则 pass
+  └─ CatalogReport（无时间戳/随机数；scope = {staticManifestChecksOnly:true, networkRequestsSent:false, onChainSettlementVerified:false}）
+```
+
+- CLI 退出码：`verdict === 'fail'` → 1；否则 `--fail-on-warn && (summary.warnings + summary.catalogWarnings) > 0` → 1；否则 0。CLI 级错误（用法/目录/空目录/文件读取/`--out` 写入失败）→ 2。
+- `--format human|json|sarif`；`--out <file>` 将报告写入文件（stdout 为空），写入失败为 `OUTPUT_WRITE_FAILED`（exit 2，`--format json|sarif` 时结构化错误写到 stdout）。
+- 目录级 findings 不是 X402 协议规则，不改变 `X402-001..021` 规则编号与 `rules` 目录；manifest 级错误沿用 `MF-*` 码。
+- 递归会读取目标目录下的所有子目录（跳过 `.git` 与 `node_modules`）；任一子目录不可读或任一发现的 manifest 不可读都会使整个命令以 exit 2 失败，而不是静默跳过。
+
+### 3.7 SARIF 2.1.0 映射
+
+```
+buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(report)
   ├─ 顶层 {$schema: json.schemastore.org/sarif-2.1.0.json, version: "2.1.0", runs: [run]}
   ├─ driver { name, version, informationUri, rules[] }
   │     └─ 仅包含结果中出现的 X402 规则（按 RULE_DEFINITIONS 顺序）+ 可选合成 X402-NET
+  │        + check-catalog 的 MF-*（MANIFEST_SARIF_RULES 顺序）与 CATALOG-*（CATALOG_SARIF_RULES 顺序）
   ├─ results[]
   │     ├─ finding.status === "fail" → level "error"；"warn" → "warning"；pass 不输出
   │     ├─ scan-manifest 位置：artifactLocation.uri = toSarifUri(manifest.file)，startLine 1
   │     ├─ scan 位置：artifactLocation.uri = target URL
-  │     ├─ properties：端点 index/method/path/url、httpStatus、title、status、evidence
+  │     ├─ check-catalog：每条 manifest error/warning 一个 result（startLine 1，uri = 相对 manifest 路径），
+  │     │    重复 name 一条 result（指向首个文件，properties.files 列出全部），目录名不一致一条 warning result
+  │     ├─ properties：端点 index/method/path/url、httpStatus、title、status、evidence（catalog 为 file/code/path/name/files）
   │     └─ partialFingerprints["x402Doctor/v1"] = keccak256(stableStringify(...)).slice(0,34)
   ├─ endpoint.status === "error" → X402-NET result（level error，properties.error）
-  └─ 有结果时 artifacts 列出对应 artifact URI
+  └─ 有结果时 artifacts 列出对应 artifact URI（去重、按出现顺序）
 ```
 
 - `X402-NET` 不属于 21 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。`X402-018..021` 的 warn 结果映射为 `level: "warning"`，其 `defaultConfiguration.level` 也为 `"warning"`。
+- `check-catalog` 的 `MF-*` 规则元数据在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中维护（`MF-PARSE`/`MF-TYPE`/`MF-REQUIRED`/`MF-VALUE`/`MF-CONDITIONAL`/`MF-UNKNOWN-KEY`，默认级别均为 error）；`CATALOG-DUPLICATE-NAME` 默认级别 error，`CATALOG-NAME-PATH-MISMATCH` 默认级别 warning（`properties.heuristic: true`）。manifest 校验结果只带 JSONPath（无源码行号），因此 `region.startLine` 固定为 1，`properties.path` 给出 JSONPath。
 - 输出不含 pass；相同报告重复生成结果逐字节一致（fingerprint 稳定）。
 
 ## 4. 支付构造与验签
@@ -265,7 +301,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
 5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
 6. **仅 http/https**：其他协议直接拒绝。
-7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`rules` 不对任何外部域名发请求。显式联网只允许三个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向配置的 RPC（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`）发送只读 JSON-RPC `eth_chainId`、`eth_call(latest)`、`eth_getCode(latest)` 与 `eth_getStorageAt(latest)`，不签名、不广播交易、不发送凭证、不查询余额；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）。
+7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不对任何外部域名发请求；`check-catalog` 只读取本地目录与 manifest 文件（不发起任何 HTTP/RPC 请求，报告 `networkRequestsSent: false`）。显式联网只允许三个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向配置的 RPC（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`）发送只读 JSON-RPC `eth_chainId`、`eth_call(latest)`、`eth_getCode(latest)` 与 `eth_getStorageAt(latest)`，不签名、不广播交易、不发送凭证、不查询余额；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）。
 8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
 9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
 10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`，使用带密钥的第三方 RPC 时请将报告视为敏感信息。`scan-manifest` 报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；每一跳都复用 `scanUrl` 的独立超时（默认 8000 ms，可配）与 128 KiB body 上限，端点错误结构化记录为 `FETCH_FAILED` 等而不抛出，`--concurrency` 限制在 1–16。
@@ -273,7 +309,8 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 12. **SARIF 只报告非 pass 项**：`--format sarif` 不输出 pass；端点请求错误映射为合成 `X402-NET`（error）；manifest 路径规范化为 SARIF URI（绝对路径 → `file://`）。
 13. **响应头最小采集**：`scanUrl` 只从首次未支付响应与付费回放响应分别读取 `cache-control`、`access-control-allow-origin`、`access-control-expose-headers` 三个非敏感头，放入 `RuleContext.responseHeaders`（018/019）与 `PaidProbeObservation.responseHeaders` / 报告 `paidProbe.responseHeaders`（020/021）；不采集 `Set-Cookie`、`Authorization` 等其他响应头。`X402-018..021` 的证据只包含这三个头的原值与判定结果，`tests/header-hygiene.test.ts` 与 `tests/paid-response-hygiene.test.ts` 断言 `Set-Cookie` 与凭证值不会出现在报告中。
 14. **v1 卖方不泄漏凭证**：`/v1/weather-v1` 发往 mock 上游的请求只带 `accept` 与服务端注入的 `x-mock-upstream-auth`，不转发 `X-Payment`；`/__mock/observations` 只记录头名与布尔值（`credentialHeaderNames`），不记录凭证值。v1 被拒/重放的 402 body 只含 `error`/`reason` 与公开 challenge 字段。
-15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018..021` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则与合成 `X402-NET` 为 `"error"`。
+15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018..021` 以及启发式的 `CATALOG-NAME-PATH-MISMATCH` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则、`X402-NET`、`MF-*` 与 `CATALOG-DUPLICATE-NAME` 为 `"error"`。
+16. **目录校验与协议规则隔离**：`check-catalog` 的目录级 findings（`CATALOG-DUPLICATE-NAME`、`CATALOG-NAME-PATH-MISMATCH`）与 manifest 校验码（`MF-*`）不占用 `X402-*` 编号，也不出现在 `rules` 目录；manifest 校验完全复用 `src/manifest.ts`，目录级逻辑只在 `src/check-catalog.ts` 中追加。相对路径统一 forward slash 并稳定排序，报告不含绝对路径（SARIF 的 `artifactLocation.uri` 为目录相对路径）。
 
 ## 7. 扩展规则
 
@@ -289,4 +326,6 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 
 `CHAIN-001`..`CHAIN-009` 在 `src/chain-check.ts` 中独立维护（不复用 `src/rules.ts` 的 `RuleContext`）；新增链上检查时沿用稳定 `CHAIN-` ID、`pass/warn/fail` + `evidence` 结构与只读 JSON-RPC 白名单（`eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`），复用 `callRpc()` 统一辅助，并在 `tests/chain-check.test.ts` 与 README §7.1 同步补充。
 
-`src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增可 fail 的 X402 规则无需修改 SARIF 生成器；若新增“仅 warn”规则，请同步更新 `WARN_ONLY_RULE_IDS` 使其 `defaultConfiguration.level` 为 `"warning"`；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 复用 `parseManifestFile`，修改 manifest schema 校验时请同时确认类型化字段仍与官方 schema 一致。
+`src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增可 fail 的 X402 规则无需修改 SARIF 生成器；若新增“仅 warn”规则，请同步更新 `WARN_ONLY_RULE_IDS` 使其 `defaultConfiguration.level` 为 `"warning"`；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 与 `src/check-catalog.ts` 都复用 `parseManifestFile`，修改 manifest schema 校验（`src/manifest.ts`）时请同步确认类型化字段仍与官方 schema 一致，并在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中为任何新增 `MF-*` 码补充元数据。
+
+`check-catalog` 的目录级检查在 `src/check-catalog.ts` 的 `buildCatalogFindings` 中维护；新增目录级 finding 时请沿用 `CATALOG-*` 码与 `severity: "error"|"warning"` 结构，在 `src/sarif.ts` 的 `CATALOG_SARIF_RULES` 增加对应元数据，并同步更新 `tests/check-catalog.test.ts` 与 README §6.7.1 / §7.2。不要将目录级问题放进 `X402-*` 编号。

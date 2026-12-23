@@ -1,12 +1,12 @@
 # 事实来源与验证范围
 
-本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-22（新增付费成功（2xx、无凭证回显）响应头部卫生规则 `X402-020`/`X402-021`（warn-only 启发式，见 §2.8），规则总数 19 → 21；本地离线测试 386 pass / 16 files；mock clean/v1 付费 200 补合规头、sloppy 付费 200 保持差头、leaky 回显时 020/021 不评估；此前的 `chain-check` 只读 `eth_getCode`/`eth_getStorageAt`（`CHAIN-008`/`CHAIN-009`）与 2026-12-21 真实只读链上核验记录见 §2.7（testnet/mainnet 资产均有合约代码、EIP-1967 实现槽为零）；v1 mock、`scan-manifest`/SARIF 与 402 头部卫生记录见 §2.4/§2.5/§2.6，真实外部只读核验 §2.2 与 §2.3 的 2026-12-17/2026-12-18 记录保留；2026-12-21 push 的 CI run [50713278662](https://github.com/Zymonody7/x402-doctor/actions/runs/50713278662) 通过（360 pass / 15 files，headSha `ff9e5d8`）；2026-12-22 push 的 CI run [50999883578](https://github.com/Zymonody7/x402-doctor/actions/runs/50999883578) 已通过（386 pass / 16 files，headSha `a59a166`）。
+本文件记录 `x402-doctor` v0.1.0 中与 Kite / x402 相关的事实来源，以及哪些结论是**离线验证/模拟**的，哪些**已经被真实只读核验**，哪些**没有被验证**。最后更新：2026-12-23（新增离线目录级命令 `check-catalog <dir>`（复用 `check-manifest` 的 `src/manifest.ts` 规则，新增目录级 `CATALOG-DUPLICATE-NAME` error 与启发式 `CATALOG-NAME-PATH-MISMATCH` warning，human/JSON/SARIF 2.1.0 与 `--out`/`--fail-on-warn`，见 §2.9）；本地离线测试 420 pass / 0 fail（17 files，新增 `tests/check-catalog.test.ts` 34 tests），CI 增加 `check-catalog examples` 步骤；2026-12-23 只读拉取官方 `kite-x402-services` `services/open-meteo-weather/service.yaml` 到临时目录并本地运行 `check-catalog`：1 pass / 0 error / 0 warning / 0 catalog finding（§2.9）；此前的付费成功响应头卫生规则 `X402-020/021`（warn-only 启发式，规则总数 21，§2.8）、`chain-check` 只读 `eth_getCode`/`eth_getStorageAt`（§2.7）、v1 mock/`scan-manifest`/SARIF/402 头部卫生（§2.4/§2.5/§2.6）与 2026-12-17/2026-12-18 真实外部只读核验（§2.2/§2.3）记录保留；2026-12-22 push 的 CI run [50999883578](https://github.com/Zymonody7/x402-doctor/actions/runs/50999883578) 通过（386 pass / 16 files，headSha `a59a166`）；2026-12-23 push 的 CI run 记录见 §2.9 与 §4.3）。
 
 ## 1. 开发与核对方式
 
-- 开发于 2026-12-16/17/18/19/20/21/22 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2、§2.3 与 §2.7 记录的只读 HTTP/RPC 核验。
-- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` / `scanManifest` 注入离线 fetch（`scan-manifest` 的 CLI 测试使用本地 `127.0.0.1` fixture + `--base-url`）。
-- 对外网络访问只有三个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）、`chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId`、`eth_call(..., "latest")`、`eth_getCode(..., "latest")` 与 `eth_getStorageAt(..., EIP-1967 实现槽, "latest")`，不签名、不广播、不携带凭证、不查余额；2026-12-18 记录于 §2.3，2026-12-21 补充记录于 §2.7）与 `scan-manifest`（对 manifest 中各可解析端点各发一次未支付 HTTP 请求，不携带任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不签名/广播；2026-12-19 仅做了本地 mock 运行，见 §2.4）。
+- 开发于 2026-12-16/17/18/19/20/21/22/23 在本地完成；2026-12-18 发布到公开 GitHub 仓库 <https://github.com/Zymonody7/x402-doctor>（保留完整本地提交历史）。开发过程中没有使用真实资金；外部访问仅限 §2.2、§2.3、§2.7 记录的只读 HTTP/RPC 核验，以及 §2.9 为获取官方 manifest 而做的只读 GitHub API 列表/内容读取。
+- 全部自动化测试不访问外部网络；测试仅启动 `127.0.0.1` 临时端口 mock，或向 `checkChain` / `checkFacilitatorSupported` / `scanManifest` 注入离线 fetch（`scan-manifest` 的 CLI 测试使用本地 `127.0.0.1` fixture + `--base-url`）。`check-catalog` 测试只读取本地临时目录 fixture，不发任何网络请求。
+- 对外网络访问只有三个显式运行的命令：`facilitator`（单次只读 `GET <facilitator>/supported`，不调用 `/verify` `/settle`，不携带凭证，不广播交易；2026-12-17 记录于 §2.2）、`chain-check`（向 Kite RPC 只读 POST JSON-RPC `eth_chainId`、`eth_call(..., "latest")`、`eth_getCode(..., "latest")` 与 `eth_getStorageAt(..., EIP-1967 实现槽, "latest")`，不签名、不广播、不携带凭证、不查余额；2026-12-18 记录于 §2.3，2026-12-21 补充记录于 §2.7）与 `scan-manifest`（对 manifest 中各可解析端点各发一次未支付 HTTP 请求，不携带任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不签名/广播；2026-12-19 仅做了本地 mock 运行，见 §2.4）。离线命令 `scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不访问外部网络。
 - 事实核对来源分三类：
   1. **Kite 官方文档**（本地保存的文档快照，`docs.gokite.ai`）；
   2. **Kite 官方/官方组织仓库** `gokite-ai/kite-x402-services`（通过只读 GitHub API 读取 README 与 `schema/service.schema.json`，核对时 `main` commit `893a27509648b660bbba626b0da59619a94f04ab`）；
@@ -222,6 +222,20 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 - **CI 托管 runner 记录（2026-12-22，`X402-020/021` 提交 `2b19f62`/`07f864c`/`a59a166`）**：推送到 `origin main` 后，GitHub Actions run [50999883578](https://github.com/Zymonody7/x402-doctor/actions/runs/50999883578) 的 `Tests and manifest self-check` job 在 `ubuntu-latest` 通过：`bun test` **386 pass / 0 fail**（2555 expect() calls，16 files，6.02s）+ `bun src/cli.ts check-manifest examples/service.yaml` 通过；手动 `scan` job 按预期 skipped。该 runner 记录仅证明离线测试与示例 manifest 校验在托管环境通过，不代表任何真实链上结算。
 - **未验证**：未对任何真实已部署卖方、官方模板或真实 facilitator 付费响应运行 `X402-020/021`；未在真实浏览器/跨域环境验证 `PAYMENT-RESPONSE` / `X-PAYMENT-RESPONSE` 的 CORS 可读性；未验证 CDN/反向代理实际缓存行为、`Vary` 头或多值响应头合并边界；未验证上游/代理对响应头的改写。上述结论仅为离线测试与本地 mock 观测，不应视为对任何真实服务响应头合规性的断言。
 
+### 2.9 目录级 manifest 校验 `check-catalog` 验证记录（2026-12-23，本地离线 + 官方目录只读核验）
+
+- **功能性质**：`check-catalog <dir>` 是**纯本地离线**的目录级 manifest 校验：递归发现 `service.yaml` / `*.service.yaml`（跳过 `.git`/`node_modules`），逐文件复用 `src/manifest.ts` 的 `parseManifestFile`（与 `check-manifest` 相同规则与 `MF-*` 错误码），并追加两类**目录级 finding**（不是 `X402-*` 协议规则）：`CATALOG-DUPLICATE-NAME`（`severity: "error"`，多个 manifest 使用相同 `name`，verdict fail／退出码 1）与 `CATALOG-NAME-PATH-MISMATCH`（`severity: "warning"`，有效 manifest 的父目录最后一段与 `name` 不一致；**本项目启发式约定**，官方约定为 `services/<name>/service.yaml`，不是官方 schema 要求；默认不影响退出码，`--fail-on-warn` 时退出码 1）。`check-catalog` 不发送任何网络请求（报告 `scope.networkRequestsSent: false`），不检查部署/可支付性/链上结算。
+- **本地虚构目录演示（`/tmp/x402-catalog-demo`，非真实服务）**：`alpha/service.yaml`（有效，draft）、`nested/alpha/service.yaml`（有效，name 同为 `alpha`）、`gamma/service.yaml`（有效，name 为 `delta`，目录名不一致）、`beta/service.yaml`（`schema: 2` 且缺多个必填字段）。`bun src/cli.ts check-catalog /tmp/x402-catalog-demo` → `filesTotal=4 filesPass=3 filesFail=1 errors=11 warnings=0 catalogFindings=2 catalogErrors=1 catalogWarnings=1 verdict=fail`，退出码 1；catalog findings 为 `CATALOG-DUPLICATE-NAME`（`alpha/service.yaml, nested/alpha/service.yaml`）与 `CATALOG-NAME-PATH-MISMATCH`（`gamma/service.yaml`）；human 输出见 README §6.7.1；`--format sarif` 产生 13 条 results（11 条 `MF-*` error + 1 条 `CATALOG-DUPLICATE-NAME` error + 1 条 `CATALOG-NAME-PATH-MISMATCH` warning），`driver.rules` 为 `MF-REQUIRED`、`MF-VALUE`、`MF-CONDITIONAL`、`CATALOG-DUPLICATE-NAME`、`CATALOG-NAME-PATH-MISMATCH`，`artifactLocation.uri` 为目录相对路径（`beta/service.yaml`、`alpha/service.yaml`、`gamma/service.yaml`），`region.startLine = 1`，`automationDetails.id = "x402-doctor/check-catalog"`。这是全部由本项目构造的虚构 fixture，不代表官方目录或任何真实服务。
+- **本地克隆状态（只读，未修改）**：`/tmp/kite_research/repos/kite-x402-services` 在 2026-12-23 已被清理（无 `.git`，`schema/` 为空，`services/` 下仅 `open-meteo-weather/src/` 空目录，没有 `service.yaml`）。对 `/tmp/kite_research/repos/kite-x402-services/services` 运行 `bun src/cli.ts check-catalog ...` 得到 `CATALOG_EMPTY`（`no service.yaml or *.service.yaml manifests found under ...`），退出码 2；未向该外部目录写入任何内容。
+- **官方目录只读核验（2026-12-23）**：
+  - 只读 GitHub API：`gh api repos/gokite-ai/kite-x402-services/commits/main` 返回 `893a27509648b660bbba626b0da59619a94f04ab`（与 `src/manifest.ts` 所依据的 commit 相同）；递归 tree 中 `services/` 只有 `services/README.md` 与目录/文件 `services/open-meteo-weather/service.yaml`（及该服务的 `.env.example`、`.gitignore`、`README.md`、`package*.json`、`src/index.ts`、`src/kite.ts`、`tsconfig.json`）。
+  - 通过 `gh api repos/gokite-ai/kite-x402-services/contents/services/open-meteo-weather/service.yaml` 只读拉取该 `service.yaml`（1181 字节）到临时目录 `/tmp/x402-official-catalog/services/open-meteo-weather/service.yaml`；**未**将外部仓库内容提交到本仓库，也未修改外部克隆。
+  - 在本地对临时目录运行 `bun src/cli.ts check-catalog /tmp/x402-official-catalog/services`（纯本地文件读取，无网络请求）：发现 1 个 manifest `open-meteo-weather/service.yaml`，`name=open-meteo-weather`、`status=draft`、`network=eip155:2366`、`base_url=null`（draft 不要求），`0 error / 0 warning`，`catalogFindings=[]`，`summary = { filesTotal: 1, filesPass: 1, filesFail: 0, errors: 0, warnings: 0, catalogFindings: 0, catalogErrors: 0, catalogWarnings: 0, verdict: "pass" }`，退出码 0。`--format json` 输出含 `scope = { staticManifestChecksOnly: true, networkRequestsSent: false, onChainSettlementVerified: false }`；`--format sarif` 输出 `$schema`/`version: "2.1.0"`、`automationDetails.id = "x402-doctor/check-catalog"`、`rules: []`、`results: []`、无 `artifacts`，退出码 0。
+  - 同命令对 `examples` 目录运行：1 个 manifest（`service.yaml`，`name=mock-weather`、`status=testnet`、`network=eip155:2368`、`base_url=https://weather.example.com`），1 pass，退出码 0。
+  - **边界**：官方目录在此时间点只有 1 个 manifest，因此真实目录运行**未触发**重复 `name`、目录名不一致、无效 YAML/JSON、多文件排序或失败退出码 1 等分支；这些分支仅由本地临时目录 fixture 的离线测试覆盖（`tests/check-catalog.test.ts`，34 tests）。本次核验只证明该公开 commit 的 `open-meteo-weather/service.yaml` 通过内置静态 schema 校验且目录级检查无告警，**不**代表该服务已部署、可支付、已注册或通过链上结算；也不保证官方目录未来不变化。
+- **自动化测试**：新增 `tests/check-catalog.test.ts`（34 tests，同批另有 workflow 断言等保持通过），覆盖文件发现/排序/跳过目录、pass/fail/warn 混合、重复 name（含无效 manifest）、名称/目录不一致 warning、`MF-PARSE`（无效 YAML/JSON/空文件）、非映射根/条件规则、`DIRECTORY_NOT_FOUND`/`NOT_A_DIRECTORY`/`CATALOG_EMPTY`、human 输出与截断、JSON 确定性与字段、SARIF 2.1.0 规则/level/相对 URI/`startLine`/fingerprints/`CATALOG-*`、`--out` 与 `OUTPUT_WRITE_FAILED`、`--fail-on-warn`、CLI 退出码 0/1/2 与 help。全部离线。
+- **CI**：`.github/workflows/x402-doctor.yml` 的 `tests` job 新增离线的 `bun src/cli.ts check-catalog examples` 步骤；托管 runner 记录见 §4.3 与下方 CI 记录（本文件在首次 push 后补充真实 run id）。
+
 ## 3. 协议约定与依据等级
 
 | 约定 | 本仓库做法 | 依据等级 |
@@ -249,7 +263,7 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 
 ## 4. 已验证 / 离线模拟 / 未验证
 
-### 4.1 本地测试已验证（`bun test`，386 pass / 0 fail，16 个测试文件）
+### 4.1 本地测试已验证（`bun test`，420 pass / 0 fail，17 个测试文件）
 
 - Keccak-256 对空串、`"abc"`、quick brown fox、300 字节多 block 的公开/独立向量。
 - 私钥 1 → `0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf`；EIP-55 校验和；EIP-712 Ether Mail domain separator；EIP-3009 typehash。
@@ -268,6 +282,7 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 - `facilitator` 只读检查：`FAC-001`..`FAC-007` 的 pass/warn/fail 全部分支、URL 归一化、超时、body 截断、非 200、非 JSON、网络错误（`FETCH_FAILED`）、本地 HTTP 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/facilitator-check.test.ts`，22 tests）。
 - `chain-check` 只读链上核验：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256、空/畸形/越界数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支（chainId 不匹配、name/version/decimals/domain separator 不匹配、version revert/空返回仅 warn、symbol 仅 warn）、`CHAIN-008`（`eth_getCode` 非空 pass 并报告 `codeBytes` 与前 32 字节摘要、大字节码不进入报告全文、`0x` fail、JSON-RPC/HTTP error fail、畸形结果 fail）、`CHAIN-009`（EIP-1967 槽常量与本地 Keccak-256 计算一致、零槽 pass 非代理且不发 implementation 调用、非零槽且实现有代码 pass 并报告小写 `implementation`、实现 `0x` fail、实现 `eth_getCode` RPC 错误/畸形 fail、槽读取 JSON-RPC/HTTP error warn、槽值非 32 字节/非 hex/高 12 字节非零/非字符串 fail、大写 hex 归一化）、JSON-RPC 2.0 信封错误、HTTP 非 200、非法 JSON、截断、超时与网络错误（`FETCH_FAILED`）、请求形状断言（POST JSON-RPC、仅 `eth_chainId`+`eth_call`+`eth_getCode`+`eth_getStorageAt`、无凭证头、`redirect: "manual"`）、报告格式化（`onChain.assetHasCode`/`assetCodeBytes`/`proxy` 与 `rpc.contractCalls`）与本地 mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help 文本（`tests/chain-check.test.ts`，64 tests；较昨日新增 18 tests）。
 - `scan-manifest` 与 SARIF 2.1.0：URL 拼接/规范化、原始类型 query 编码、`{name}` / `:name` 占位符替换与消费、未解析/畸形/非原始值占位符跳过、`manifest.ts` 类型化解析（`check-manifest` 行为不变）、混合场景汇总与稳定顺序、并发上限（1 与 2）与 `mapWithConcurrency`、单端点超时隔离、请求方法/query/无支付头/无 body/`example_request.headers` 不发送、`--include-reports`、注入 fetch、`--base-url`、`--config` 透传、`--fail-on-warn`，以及非法 manifest/缺文件/draft 无 base_url/坏参数/坏 base-url 的退出码 2 和 JSON 错误；SARIF 断言覆盖 `$schema`、`version`、driver 元数据、rules 与 `RULE_DEFINITIONS` 一致、`fail→error`/`warn→warning`/不输出 pass、`artifactLocation.uri` 规范化（相对路径/`file://`/URL）、`ruleIndex`、`properties`、`partialFingerprints` 稳定性、`X402-NET` 合成规则、空结果与 `scan --format sarif`（`tests/scan-manifest.test.ts`，46 tests）。
+- `check-catalog` 目录级 manifest 校验（`tests/check-catalog.test.ts`，34 tests，全部离线、仅读本地临时目录）：`service.yaml`/`*.service.yaml` 识别与无关 YAML 忽略、`.git`/`node_modules` 跳过、相对路径字典序稳定排序与重复调用逐字节一致、pass/fail/warn 混合汇总、重复 `name`（含无效 manifest 中可读出的 name、多重复 name 排序、单条 catalog finding 列出全部文件）、有效 manifest 父目录名与 `name` 不一致的启发式 warning（根目录 `service.yaml` 不误报）、无效 YAML/JSON/空文件 `MF-PARSE`、非映射根 `MF-TYPE` 与 `MF-CONDITIONAL`、缺失目录/非目录/空目录/无 manifest 的 `DIRECTORY_NOT_FOUND`/`NOT_A_DIRECTORY`/`CATALOG_EMPTY`、human 输出（标题/目录/逐文件行/错误明细/每文件 20 条截断/目录级问题/汇总/范围说明）与 JSON 确定性及字段、SARIF 2.1.0（`MF-*` 与 `CATALOG-*` 规则元数据、默认级别、manifest error/warning 与目录 finding 的 `level` 映射、相对 `artifactLocation.uri`、`region.startLine: 1`、`ruleIndex`、`properties`、稳定 `partialFingerprints`、`artifacts`、全 pass 空结果、无绝对路径泄漏）、`--out` 写 json/human/sarif 且 stdout 为空、`OUTPUT_WRITE_FAILED`、`--fail-on-warn`（默认 0 / 严格 1）、CLI 子进程退出码 0/1/2、JSON/SARIF 结构化错误与 help。
 
 ### 4.2 离线模拟（明确不是链上事实）
 
@@ -277,6 +292,7 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 - `tests/scan-manifest.test.ts` 中的卖方响应由测试内的本地 `127.0.0.1` `Bun.serve` fixture 或注入 fetch 构造；README §6.12/§6.13 的演示输出来自本地 `bun src/cli.ts mock`，明确是本地 mock，不是真实服务。SARIF 中的 `X402-NET` 是端点操作错误的合成规则，不是协议规则。
 - v1 mock 卖方 `/v1/weather-v1` 的 challenge、`X-Payment` 验签、settle 结果与 `X-PAYMENT-RESPONSE` 全部来自本地 mock 内存状态；`transaction` 是 `keccak256` 合成 hash，响应带 `mock: true`/`simulated: true`，不是链上交易。README §6.3.1 与本文件 §2.6 的记录来自本地 `bun src/cli.ts mock`，不是真实 v1 服务或 facilitator。
 - 付费成功响应头卫生 `X402-020/021` 的观测全部来自本地 mock（clean/v1/sloppy/leaky）与注入 `fetchImpl`；付费响应的 `Cache-Control`/ACAO/Expose-Headers 由 mock 构造，不代表真实卖方/CDN/浏览器行为（§2.8）。
+- `check-catalog` 的混合 pass/fail/warn、重复 name、目录名不一致、SARIF 结果等测试/README 演示均来自本仓库构造的本地临时目录 fixture（如 `/tmp/x402-catalog-demo`），是虚构 manifest，不是官方目录或真实服务；`CATALOG-DUPLICATE-NAME` 与 `CATALOG-NAME-PATH-MISMATCH` 是本项目目录约定/启发式，不是 Kite 官方 schema 要求（§2.9）。
 - mock payee 地址与 payer 地址都由公开测试字符串派生，任何人可推导私钥；**从未也不应接收真实资金**。
 - 没有使用 `kpass`、Kite Passport session、真实 pieUSD faucet 或任何真实支付凭证。
 
@@ -286,6 +302,7 @@ EIP-1967 实现槽：`keccak256("eip1967.proxy.implementation") - 1` = `0x360894
 - 只对 `https://facilitator.pieverse.io/v2/supported` 做过只读 GET（§2.2(a)）；**未**调用 `/verify` 或 `/settle`。mock facilitator 的 `/verify` `/settle` 请求/响应形状与错误码仍是本地约定，不保证与真实 Pieverse facilitator 完全一致。
 - 未在真实 Kite mainnet/testnet 上完成一次 x402 支付，未使用 `kpass`，未验证 USDC.e / pieUSD 的实际扣款与到账。
 - 未对接任何真实 x402 v1 卖方或真实 facilitator 验证 `/v1/weather-v1` 的互操作性；`X-PAYMENT-RESPONSE` 字段形状与 v1 CORS Expose-Headers 选择是本地 mock 约定；v1 结算同样是本地合成 hash，未上链。
+- 未在 GitHub 托管 runner 上运行 `check-catalog` 对官方 `kite-x402-services` 目录的校验（只在 2026-12-23 本地只读拉取单个 `open-meteo-weather/service.yaml` 到临时目录运行；官方目录内容未提交到本仓库）；官方目录当时仅 1 个 manifest，重复 name、目录名不一致、多文件排序与失败退出码 1 等分支只由本地 fixture 测试覆盖。托管 runner 仅运行 `check-catalog examples`（见 §2.9 与 §4.3 的 CI 记录）。
 - 未对真实已部署的 HTTPS 服务运行 `scan-manifest`（仅本地 mock/fixture）；未在 GitHub 托管 runner 上执行 `upload-sarif` 或验证 GitHub code scanning 展示告警（README §6.13 与 workflow 注释为示例）。
 - 未在 GitHub 托管 runner 上执行 `action.yml` 或手动 `workflow_dispatch` 的 `scan` job（本地脚本逻辑已测）。push 触发的 `tests` job 已六次在托管 runner 上成功运行：2026-12-18 run 50215111319（248 pass + `check-manifest`）、2026-12-19 run 50337301488（294 pass + `check-manifest`）、2026-12-19 run 50502783037（316 pass + `check-manifest`）、2026-12-20 run 50563334084（342 pass + `check-manifest`）、2026-12-21 run 50713278662（360 pass + `check-manifest`）与 2026-12-22 run 50999883578（386 pass + `check-manifest`），证实了 `oven-sh/setup-bun@v2`、`actions/checkout@v4` 与测试命令在托管环境可用；`action.yml` 的 `scan` job 涉及的 `upload-artifact@v4` 以及 `scan-manifest` 的 `upload-sarif` 示例仍未在托管 runner 上验证。
 - 远端卖方是否把凭证写入自己的日志/上游无法由黑盒扫描确认；只检查客户端可见响应与 challenge 字段名。
@@ -318,6 +335,11 @@ bun src/cli.ts scan http://127.0.0.1:4020/v1/leaky --generate-payment
 bun src/cli.ts scan http://127.0.0.1:4020/v1/sloppy
 bun src/cli.ts scan http://127.0.0.1:4020/v1/broken --format sarif
 bun src/cli.ts check-manifest examples/service.yaml
+# 目录级 manifest 批量校验（纯本地离线，无网络请求）
+bun src/cli.ts check-catalog examples
+bun src/cli.ts check-catalog services/ --format json --out catalog-report.json
+bun src/cli.ts check-catalog services/ --format sarif --out x402-catalog.sarif
+bun src/cli.ts check-catalog services/ --fail-on-warn
 # manifest 批量扫描（示例 manifest 的路径为 /v1/forecast；用 --base-url 指向本地 fixture 或 mock）
 bun src/cli.ts scan-manifest service.yaml --format json --concurrency 2
 bun src/cli.ts scan-manifest service.yaml --format sarif
