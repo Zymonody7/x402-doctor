@@ -2,8 +2,8 @@ import { test, expect, describe } from 'bun:test';
 import { resolve } from 'node:path';
 import { DEFAULT_CONFIG, type DoctorConfig, type KiteNetwork } from '../src/config.ts';
 import { domainSeparatorHex } from '../src/crypto/eip712.ts';
-import { keccak256 } from '../src/crypto/keccak.ts';
-import { utf8ToBytes } from '../src/util/hex.ts';
+import { keccak256, keccak256Hex } from '../src/crypto/keccak.ts';
+import { hexToBytes, utf8ToBytes } from '../src/util/hex.ts';
 import {
   DEFAULT_CHAIN_CHECK_NETWORK,
   DEFAULT_RPC_URLS,
@@ -406,7 +406,9 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       'CHAIN-009',
     ]);
     expect(report.findings.every((item) => item.status === 'pass')).toBe(true);
-    expect(report.notEvaluated).toEqual([]);
+    expect(report.notEvaluated).toEqual([
+      { id: 'CHAIN-010', reason: '仅提供一个 RPC，未执行交叉验证' },
+    ]);
     expect(report.summary).toEqual({ pass: 9, warn: 0, fail: 0, total: 9, verdict: 'pass' });
     expect(report.onChain).toEqual({
       chainId: 2368,
@@ -419,6 +421,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       expectedDomainSeparator: expectedDomainSeparator('eip155:2368'),
       assetHasCode: true,
       assetCodeBytes: (MOCK_ASSET_CODE.length - 2) / 2,
+      assetCodeHash: keccak256Hex(hexToBytes(MOCK_ASSET_CODE)),
       proxy: {
         isEip1967Proxy: false,
         implementation: null,
@@ -740,6 +743,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       'CHAIN-007',
       'CHAIN-008',
       'CHAIN-009',
+      'CHAIN-010',
     ]);
     expect(report.summary).toEqual({ pass: 0, warn: 0, fail: 1, total: 1, verdict: 'fail' });
     expect(report.onChain.chainId).toBeNull();
@@ -789,7 +793,7 @@ describe('checkChain (injected fetch, offline mock RPC)', () => {
       expect(report.findings[0].id).toBe('CHAIN-001');
       expect(report.findings[0].status).toBe('fail');
       expect(report.findings[0].evidence.errorKind).toBe(item.errorKind);
-      expect(report.notEvaluated).toHaveLength(8);
+      expect(report.notEvaluated).toHaveLength(9);
     }
   });
 
@@ -1332,6 +1336,7 @@ describe('CHAIN-009 EIP-1967 implementation slot (eth_getStorageAt)', () => {
       'CHAIN-007',
       'CHAIN-008',
       'CHAIN-009',
+      'CHAIN-010',
     ]);
     expect(report.onChain.assetHasCode).toBeNull();
     expect(report.onChain.proxy.isEip1967Proxy).toBeNull();
@@ -1369,7 +1374,8 @@ describe('chain report formatting', () => {
     expect(human).toContain('[PASS] CHAIN-006');
     expect(human).toContain('[PASS] CHAIN-008');
     expect(human).toContain('[PASS] CHAIN-009');
-    expect(human).not.toContain('未评估');
+    expect(human).toContain('未评估    : CHAIN-010（仅提供一个 RPC，未执行交叉验证）');
+    expect(human).not.toContain('交叉验证  :');
 
     const parsed = JSON.parse(formatChainJsonReport(report));
     expect(parsed.reportVersion).toBe(1);
@@ -1397,7 +1403,10 @@ describe('chain report formatting', () => {
     });
     expect(parsed.summary.verdict).toBe('pass');
     expect(parsed.findings).toHaveLength(9);
-    expect(parsed.notEvaluated).toEqual([]);
+    expect(parsed.notEvaluated).toEqual([
+      { id: 'CHAIN-010', reason: '仅提供一个 RPC，未执行交叉验证' },
+    ]);
+    expect(parsed.crossCheck).toBeNull();
   });
 
   test('human formatter handles version warn and failed eth_chainId reports', async () => {
