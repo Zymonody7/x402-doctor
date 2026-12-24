@@ -21,7 +21,7 @@
 | `src/facilitator.ts` | 无状态的 `verifyExactEvmPayment`（v2）：requirements/payload 校验、EIP-712 验签、时间窗、重放；v1 适配器 `verifyExactEvmPaymentV1`（校验 v1 信封与短网络别名后复用 v2 校验）；`mockTransactionHash`。 |
 | `src/mock.ts` | `Bun.serve` 本地服务器：facilitator（`/verify` `/settle` 同时接受 v2 与适配后的 v1 载荷）、clean/leaky/sloppy/broken v2 卖方、**v1 卖方 `/v1/weather-v1`**（402 JSON body challenge、`X-Payment`、`X-PAYMENT-RESPONSE`，上游请求剥离客户端凭证）、mock 上游、观测与重置；持有共享 `MockState`。clean/v1/leaky 的 402 响应带 `Cache-Control: no-store`、`Access-Control-Allow-Origin: *` 与显式 Expose-Headers；付费 200 响应重复同样的合规头（v1 另含 `X-PAYMENT-RESPONSE`）；`/v1/sloppy` 的 402 与付费 200 都故意带 `public, max-age=60` 且缺少 Expose-Headers。 |
 | `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
-| `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult` / `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、`checkChain`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）与人类/JSON 报告格式化；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
+| `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult`（本地 Keccak-256 计算完整字节码 `assetCodeHash`，不把完整字节码写入报告）/ `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、内部 `runSingleRpcCheck`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）、`checkChain`（单 RPC 或 `rpcUrls` 多 RPC：顺序执行各 RPC、组装 `crossCheck{rpcCount, rpcs[], comparedFields, discrepancies[], verdict}`、纯函数 `evaluateCrossCheck` 与 `CHAIN-010`）与人类/JSON 报告格式化（多 RPC 时 human 输出新增「交叉验证」段）；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
 | `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
@@ -87,34 +87,48 @@ scanUrl(options)
 ### 3.4 `checkChain` 数据流（只读 JSON-RPC）
 
 ```
-checkChain(options)
+checkChain(options)                       // options.rpcUrls?: string[]（优先）或 rpcUrl?: string
   ├─ 解析 network（默认 testnet eip155:2368；支持 mainnet/eip155:2366 与别名）
-  ├─ 解析 rpcUrl（默认主网 https://rpc.gokite.ai / 测试网 https://rpc-testnet.gokite.ai；--rpc 覆盖）
+  ├─ 确定 RPC 列表（默认主网 https://rpc.gokite.ai / 测试网 https://rpc-testnet.gokite.ai；
+  │    --rpc 可重复给出，rpcUrls 按参数顺序保留；首个为主 RPC）
+  ├─ 先校验全部 RPC URL（resolveRpcUrl；任一非法 → INVALID_RPC_URL，退出码 2，不发请求）
   ├─ 本地计算 expectedDomainSeparator（src/crypto/eip712.ts，verifyingContract = config.asset）
-  ├─ callRpc()：统一 performRpcCall（JSON-RPC 2.0 POST；AbortController 超时；redirect: manual；body ≤ 64 KiB）
-  │     ├─ POST eth_chainId
-  │     │     ├─ 校验 HTTP 200、JSON 对象、jsonrpc="2.0"、id 匹配、无 error、result 为 hex quantity
-  │     │     ├─ 失败 → CHAIN-001 fail；CHAIN-002..CHAIN-009 列入 notEvaluated，不再发后续请求
-  │     │     └─ 成功 → CHAIN-001 pass；继续 CHAIN-002（chainId 与配置比对，不匹配也继续读取 token）
-  │     ├─ POST eth_call({to: asset, data: selector}, "latest") ×5：
-  │     │     name() / version() / decimals() / DOMAIN_SEPARATOR() / symbol()
-  │     │     └─ 解码：动态 string、bytes32 string、bytes32、uint256；空/畸形返回结构化错误
-  │     │  规则：CHAIN-003 name、CHAIN-004 version（revert/空 → warn）、CHAIN-005 decimals、
-  │     │        CHAIN-006 DOMAIN_SEPARATOR 与本地期望逐字节比较、CHAIN-007 symbol（仅 warn）
-  │     ├─ POST eth_getCode([asset, "latest"]) → CHAIN-008：
-  │     │     ├─ 非空 hex → pass（只记录 codeBytes + 前 32 字节 codePrefix/截断标记）
-  │     │     └─ 0x / JSON-RPC error / HTTP 非 200 / 畸形 → fail
-  │     └─ POST eth_getStorageAt([asset, EIP1967_IMPLEMENTATION_SLOT, "latest"]) → CHAIN-009：
-  │           ├─ RPC/HTTP/JSON 失败 → warn（无法检测代理；proxy 字段为 null）
-  │           ├─ 非 32 字节 hex / 高 12 字节非零 → fail
-  │           ├─ 全零 → pass（非 EIP-1967 代理/未设置实现槽；不再发请求）
-  │           └─ 非零左填充地址 → implementation = 低 20 字节（小写）；
-  │                 POST eth_getCode([implementation, "latest"])：有代码 → pass；0x/失败/畸形 → fail
-  └─ ChainCheckReport（target / scope / rpc{chainId,tokenCalls,contractCalls} / onChain{...,assetHasCode,assetCodeBytes,proxy} / findings / notEvaluated / summary）
+  ├─ 对每个 RPC 顺序调用 runSingleRpcCheck({network, chainConfig, rpcUrl, expectedDomainSeparator, ...})
+  │   ├─ callRpc()：统一 performRpcCall（JSON-RPC 2.0 POST；AbortController 超时；redirect: manual；body ≤ 64 KiB）
+  │   │     ├─ POST eth_chainId
+  │   │     │     ├─ 校验 HTTP 200、JSON 对象、jsonrpc="2.0"、id 匹配、无 error、result 为 hex quantity
+  │   │     │     ├─ 失败 → CHAIN-001 fail；CHAIN-002..CHAIN-009 列入 notEvaluated，不再发后续请求
+  │   │     │     └─ 成功 → CHAIN-001 pass；继续 CHAIN-002（chainId 与配置比对，不匹配也继续读取 token）
+  │   │     ├─ POST eth_call({to: asset, data: selector}, "latest") ×5：
+  │   │     │     name() / version() / decimals() / DOMAIN_SEPARATOR() / symbol()
+  │   │     │     └─ 解码：动态 string、bytes32 string、bytes32、uint256；空/畸形返回结构化错误
+  │   │     │  规则：CHAIN-003 name、CHAIN-004 version（revert/空 → warn）、CHAIN-005 decimals、
+  │   │     │        CHAIN-006 DOMAIN_SEPARATOR 与本地期望逐字节比较、CHAIN-007 symbol（仅 warn）
+  │   │     ├─ POST eth_getCode([asset, "latest"]) → CHAIN-008：
+  │   │     │     ├─ 非空 hex → pass（记录 codeBytes + 前 32 字节 codePrefix/截断标记，
+  │   │     │     │   并在本地对完整字节码计算 Keccak-256 → onChain.assetCodeHash；完整字节码不入报告）
+  │   │     │     └─ 0x / JSON-RPC error / HTTP 非 200 / 畸形 → fail
+  │   │     └─ POST eth_getStorageAt([asset, EIP1967_IMPLEMENTATION_SLOT, "latest"]) → CHAIN-009：
+  │   │           ├─ RPC/HTTP/JSON 失败 → warn（无法检测代理；proxy 字段为 null）
+  │   │           ├─ 非 32 字节 hex / 高 12 字节非零 → fail
+  │   │           ├─ 全零 → pass（非 EIP-1967 代理/未设置实现槽；不再发请求）
+  │   │           └─ 非零左填充地址 → implementation = 低 20 字节（小写）；
+  │   │                 POST eth_getCode([implementation, "latest"])：有代码 → pass；0x/失败/畸形 → fail
+  │   └─ 返回单 RPC ChainCheckReport（crossCheck: null；不含 CHAIN-010）
+  ├─ 单 RPC（列表长度 1）：notEvaluated += {id:"CHAIN-010", reason:"仅提供一个 RPC，未执行交叉验证"}；返回
+  ├─ 主 RPC（第 1 个）：传输/操作错误直接抛出 DoctorOperationalError(FETCH_FAILED) → 退出码 2（不查次级）
+  ├─ 次级 RPC（第 2..n 个，顺序执行）：DoctorOperationalError 被捕获，记录 error（不中止）；
+  │   每个 RPC 归一为 CrossCheckRpcSummary{rpcUrl, ok, chainId, name, version, decimals, symbol,
+  │   domainSeparator, assetHasCode, assetCodeBytes, assetCodeHash, proxy{...}, summary{...}, error?}
+  ├─ evaluateCrossCheck(summaries)：仅 chainId !== null 的 RPC 参与字段比较；version 仅在 ≥2 个非 null 时比较；
+  │   hex 字段（domainSeparator/assetCodeHash/proxy.implementation）小写比较 → comparedFields / discrepancies / verdict
+  └─ 主报告 = 主 RPC 的 findings CHAIN-001..009 + CHAIN-010（pass/fail）+ crossCheck + 重算 summary
+        （target / scope / rpc / onChain 均来自主 RPC；crossCheck 仅 ≥2 个 RPC 时为对象）
 ```
 
-- 传输层失败（fetch 拒绝、超时、读取 body 失败）抛 `DoctorOperationalError(FETCH_FAILED)` → CLI 退出码 2；RPC 可达但 HTTP 非 200 / 非法 JSON / JSON-RPC error / 截断 / 规则不一致进入报告，有 fail 时退出码 1；仅 warn 时退出码 0（例如 `CHAIN-004` 的 `version()` revert 或 `CHAIN-009` 的 `eth_getStorageAt` RPC 失败）。
-- 只使用只读方法 `eth_chainId`、`eth_call`、`eth_getCode`、`eth_getStorageAt`，从不调用 `eth_sendRawTransaction`、`personal_*`、`eth_sign` 等写/签名方法，不发送任何凭证或 API key 请求头；不查询余额、不读取合约源码，`eth_getCode` 结果只保留字节数与前 32 字节摘要。
+- 传输层失败（fetch 拒绝、超时、读取 body 失败）在主 RPC 上抛 `DoctorOperationalError(FETCH_FAILED)` → CLI 退出码 2；RPC 可达但 HTTP 非 200 / 非法 JSON / JSON-RPC error / 截断 / 规则不一致进入报告，有 fail 时退出码 1；仅 warn 时退出码 0（例如 `CHAIN-004` 的 `version()` revert 或 `CHAIN-009` 的 `eth_getStorageAt` RPC 失败）。
+- 多 RPC 时：任一已比较字段不一致 → `CHAIN-010` fail（`discrepancies` 列出字段与 `{rpcUrl, value}`）；任一 RPC（含次级）`ok=false`（传输/操作错误，或自身单 RPC 检查有 fail）→ `CHAIN-010` fail（`failedRpcs` 列出 `{rpcUrl, error}`），即便没有字段差异；两者都无 → pass。`CHAIN-010` 只会 pass/fail。次级 RPC 的失败**不**产生 CLI 级错误（退出码 1 而非 2）；只有主 RPC 传输错误或任一非法 RPC URL 是退出码 2。`crossCheck` 只是对给定 RPC 返回值一致性的比较，不是独立信任源或多提供商核验。
+- 只使用只读方法 `eth_chainId`、`eth_call`、`eth_getCode`、`eth_getStorageAt`，从不调用 `eth_sendRawTransaction`、`personal_*`、`eth_sign` 等写/签名方法，不发送任何凭证或 API key 请求头；不查询余额、不读取合约源码，`eth_getCode` 结果只保留字节数与前 32 字节摘要（完整字节码只在本地内存中计算 Keccak-256 哈希，不写入报告）。
 
 ### 3.5 `scanManifest` 数据流（manifest 批量未支付扫描）
 
@@ -301,10 +315,10 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
 5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
 6. **仅 http/https**：其他协议直接拒绝。
-7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不对任何外部域名发请求；`check-catalog` 只读取本地目录与 manifest 文件（不发起任何 HTTP/RPC 请求，报告 `networkRequestsSent: false`）。显式联网只允许三个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向配置的 RPC（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`）发送只读 JSON-RPC `eth_chainId`、`eth_call(latest)`、`eth_getCode(latest)` 与 `eth_getStorageAt(latest)`，不签名、不广播交易、不发送凭证、不查询余额；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）。
+7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不对任何外部域名发请求；`check-catalog` 只读取本地目录与 manifest 文件（不发起任何 HTTP/RPC 请求，报告 `networkRequestsSent: false`）。显式联网只允许三个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向用户给定的 RPC URL（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`，或重复 `--rpc` 给出的多个 URL）发送只读 JSON-RPC `eth_chainId`、`eth_call(latest)`、`eth_getCode(latest)` 与 `eth_getStorageAt(latest)`，不签名、不广播交易、不发送凭证、不查询余额（多 RPC 时按参数顺序依次向每个 URL 发送，每 RPC 最多 9 次请求）；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）。
 8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
 9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
-10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`，使用带密钥的第三方 RPC 时请将报告视为敏感信息。`scan-manifest` 报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；每一跳都复用 `scanUrl` 的独立超时（默认 8000 ms，可配）与 128 KiB body 上限，端点错误结构化记录为 `FETCH_FAILED` 等而不抛出，`--concurrency` 限制在 1–16。
+10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`（多 RPC 时还写入 `crossCheck.rpcs[].rpcUrl`、`discrepancies[].values[].rpcUrl` 与 `CHAIN-010` 证据），使用带密钥的第三方 RPC 时请将报告视为敏感信息；`CHAIN-010` 只比较给定 RPC 返回值是否一致，不验证 RPC 诚实性。`scan-manifest` 报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；每一跳都复用 `scanUrl` 的独立超时（默认 8000 ms，可配）与 128 KiB body 上限，端点错误结构化记录为 `FETCH_FAILED` 等而不抛出，`--concurrency` 限制在 1–16。
 11. **路径占位符不发畸形请求**：含未解析 `{name}` / `:name` 的端点直接 `skipped` 并记录结构化 `skipReason`，不会触发任何网络请求；替换值来自 `example_request.query` 且经 `encodeURIComponent` 编码。
 12. **SARIF 只报告非 pass 项**：`--format sarif` 不输出 pass；端点请求错误映射为合成 `X402-NET`（error）；manifest 路径规范化为 SARIF URI（绝对路径 → `file://`）。
 13. **响应头最小采集**：`scanUrl` 只从首次未支付响应与付费回放响应分别读取 `cache-control`、`access-control-allow-origin`、`access-control-expose-headers` 三个非敏感头，放入 `RuleContext.responseHeaders`（018/019）与 `PaidProbeObservation.responseHeaders` / 报告 `paidProbe.responseHeaders`（020/021）；不采集 `Set-Cookie`、`Authorization` 等其他响应头。`X402-018..021` 的证据只包含这三个头的原值与判定结果，`tests/header-hygiene.test.ts` 与 `tests/paid-response-hygiene.test.ts` 断言 `Set-Cookie` 与凭证值不会出现在报告中。
@@ -324,7 +338,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 
 规则 ID 只增不改；更改语义时请新增 ID 或提升主版本。
 
-`CHAIN-001`..`CHAIN-009` 在 `src/chain-check.ts` 中独立维护（不复用 `src/rules.ts` 的 `RuleContext`）；新增链上检查时沿用稳定 `CHAIN-` ID、`pass/warn/fail` + `evidence` 结构与只读 JSON-RPC 白名单（`eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`），复用 `callRpc()` 统一辅助，并在 `tests/chain-check.test.ts` 与 README §7.1 同步补充。
+`CHAIN-001`..`CHAIN-010` 在 `src/chain-check.ts` 中独立维护（不复用 `src/rules.ts` 的 `RuleContext`）；新增链上检查时沿用稳定 `CHAIN-` ID、`pass/warn/fail` + `evidence` 结构与只读 JSON-RPC 白名单（`eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`），复用 `callRpc()` 统一辅助，并在 `tests/chain-check.test.ts`（或 `tests/chain-cross-check.test.ts`）与 README §7.1 同步补充。单 RPC 检查放在 `runSingleRpcCheck` 内以保证单 RPC 与多 RPC 交叉验证复用同一逻辑；`CHAIN-010` 只在 `rpcUrls.length >= 2` 时由 `checkChain` 追加，单 RPC 时列入 `notEvaluated`、`crossCheck: null`。
 
 `src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增可 fail 的 X402 规则无需修改 SARIF 生成器；若新增“仅 warn”规则，请同步更新 `WARN_ONLY_RULE_IDS` 使其 `defaultConfiguration.level` 为 `"warning"`；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 与 `src/check-catalog.ts` 都复用 `parseManifestFile`，修改 manifest schema 校验（`src/manifest.ts`）时请同步确认类型化字段仍与官方 schema 一致，并在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中为任何新增 `MF-*` 码补充元数据。
 
