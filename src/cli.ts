@@ -53,6 +53,8 @@ class CliUsageError extends Error {}
 interface ParsedArgs {
   positionals: string[];
   values: Record<string, string>;
+  /** All occurrences (in order) of options listed in `repeatableOptions`. */
+  multiValues: Record<string, string[]>;
   flags: Set<string>;
 }
 
@@ -65,7 +67,7 @@ USAGE
   x402-doctor check-catalog <dir> [options]
   x402-doctor scan-manifest <service.yaml> [options]
   x402-doctor facilitator [--url <url>] [options]
-  x402-doctor chain-check [--network <net>] [--rpc <url>] [options]
+  x402-doctor chain-check [--network <net>] [--rpc <url>]... [options]
   x402-doctor rules [--format human|json]
   x402-doctor --help | --version
 
@@ -114,7 +116,10 @@ CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId/eth_call/eth_getCode/eth
   --network <net>          eip155:2368 (default, testnet/pieUSD) or eip155:2366
                            (mainnet/USDC.e); aliases: testnet, mainnet
   --rpc <url>              JSON-RPC endpoint override (defaults: testnet
-                           ${DEFAULT_RPC_URLS['eip155:2368']}, mainnet ${DEFAULT_RPC_URLS['eip155:2366']})
+                           ${DEFAULT_RPC_URLS['eip155:2368']}, mainnet ${DEFAULT_RPC_URLS['eip155:2366']});
+                           may be repeated (--rpc <url-a> --rpc <url-b>) to run the
+                           full CHAIN-001..009 check on each RPC and cross-check
+                           the results with CHAIN-010 (first --rpc is the primary)
   --format human|json      human report (default) or machine-readable JSON
   --timeout <ms>           per-request timeout (default 8000)
   --config <file>          JSON config overrides (chains: asset, decimals, eip712, symbol)
@@ -137,7 +142,10 @@ SCOPE
   Explicit facilitator (single GET /supported) and chain-check (read-only
   JSON-RPC eth_chainId/eth_call/eth_getCode/eth_getStorageAt) contact external
   hosts; neither signs, broadcasts, nor mutates chain state, and neither
-  proves on-chain settlement.
+  proves on-chain settlement. chain-check with repeated --rpc compares only
+  the values returned by those RPC URLs (CHAIN-010); it is not an independent
+  trust check. A failing secondary RPC fails CHAIN-010 (exit 1); a transport
+  failure on the primary RPC remains FETCH_FAILED (exit 2).
   PAYMENT-RESPONSE is shape-checked; mock settlement responses carry
   mock:true / simulated:true and prove nothing about on-chain settlement.
 `;
@@ -296,12 +304,28 @@ settlement token contract:
              proxy (pass); non-zero slot = implementation address, whose
              eth_getCode must be non-empty (else fail); JSON-RPC/RPC failure
              reading the slot is a warning (proxy detection unavailable)
+  CHAIN-010  multi-RPC cross-check (only when --rpc is given 2+ times): compares
+             chainId, name, version (when available), decimals, symbol,
+             DOMAIN_SEPARATOR (case-insensitive), asset code presence + Keccak-256
+             code hash, and EIP-1967 proxy flag/implementation. All equal = pass;
+             any differing field, or any RPC that fails its own check (including
+             an unreachable secondary RPC), = fail. With 0 or 1 --rpc it is listed
+             in notEvaluated and crossCheck is null.
 
   --network <net>          testnet/eip155:2368 (default, pieUSD) or
                            mainnet/eip155:2366 (USDC.e)
   --rpc <url>              JSON-RPC endpoint override (defaults:
                            ${DEFAULT_RPC_URLS['eip155:2368']} for testnet,
-                           ${DEFAULT_RPC_URLS['eip155:2366']} for mainnet)
+                           ${DEFAULT_RPC_URLS['eip155:2366']} for mainnet).
+                           Repeatable: --rpc <url-a> --rpc <url-b>. Each URL runs
+                           the full read-only CHAIN-001..009 check sequentially in
+                           argument order; the FIRST URL is the primary RPC for
+                           target/rpc/onChain/findings CHAIN-001..009, and the
+                           report adds crossCheck{rpcCount, rpcs[], comparedFields,
+                           discrepancies[], verdict} plus CHAIN-010. A transport
+                           error on the primary RPC still exits 2 (FETCH_FAILED);
+                           a failing secondary RPC is recorded in its rpcs[] entry
+                           (error) and fails CHAIN-010 (exit 1) without aborting.
   --format human|json      human report (default) or machine-readable JSON
   --timeout <ms>           per-request timeout (default 8000)
   --config <file>          JSON config overrides (chains, ...)
@@ -309,21 +333,26 @@ settlement token contract:
 This command only sends eth_chainId, eth_call (latest), eth_getCode and
 eth_getStorageAt (latest) toward the token contract / its EIP-1967
 implementation slot. It never signs, never sends credentials, never broadcasts
-transactions, and proves nothing about payment settlement.
+transactions, and proves nothing about payment settlement. Multi-RPC
+cross-checking only compares the values returned by the given RPC URLs; it is
+not an independent trust or multi-provider audit.
 
 Examples:
   x402-doctor chain-check
   x402-doctor chain-check --network mainnet --format json
   x402-doctor chain-check --network testnet --rpc http://127.0.0.1:8545
+  x402-doctor chain-check --rpc https://rpc-a.example --rpc https://rpc-b.example
 `;
 
 function parseArgs(
   args: string[],
   valueOptions: readonly string[],
   booleanOptions: readonly string[],
+  repeatableOptions: readonly string[] = [],
 ): ParsedArgs {
   const positionals: string[] = [];
   const values: Record<string, string> = {};
+  const multiValues: Record<string, string[]> = {};
   const flags = new Set<string>();
   let afterDoubleDash = false;
 
@@ -356,22 +385,27 @@ function parseArgs(
       continue;
     }
     if (valueOptions.includes(name)) {
+      let value: string;
       if (inlineValue !== undefined) {
-        values[name] = inlineValue;
-        continue;
+        value = inlineValue;
+      } else {
+        const next = args[i + 1];
+        if (next === undefined) {
+          throw new CliUsageError(`option --${name} requires a value`);
+        }
+        value = next;
+        i += 1;
       }
-      const next = args[i + 1];
-      if (next === undefined) {
-        throw new CliUsageError(`option --${name} requires a value`);
+      values[name] = value;
+      if (repeatableOptions.includes(name)) {
+        (multiValues[name] ??= []).push(value);
       }
-      values[name] = next;
-      i += 1;
       continue;
     }
     throw new CliUsageError(`unknown option "--${name}"`);
   }
 
-  return { positionals, values, flags };
+  return { positionals, values, multiValues, flags };
 }
 
 function parseFormat(value: string | undefined): 'human' | 'json' {
@@ -693,7 +727,12 @@ async function runFacilitator(args: string[]): Promise<number> {
 }
 
 async function runChainCheck(args: string[]): Promise<number> {
-  const parsed = parseArgs(args, ['format', 'timeout', 'network', 'rpc', 'config'], ['help']);
+  const parsed = parseArgs(
+    args,
+    ['format', 'timeout', 'network', 'rpc', 'config'],
+    ['help'],
+    ['rpc'],
+  );
   if (parsed.flags.has('help')) {
     process.stdout.write(CHAIN_CHECK_HELP);
     return 0;
@@ -706,9 +745,11 @@ async function runChainCheck(args: string[]): Promise<number> {
   const network = parseNetworkOption(parsed.values.network) ?? DEFAULT_CHAIN_CHECK_NETWORK;
   try {
     const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
+    // Repeated --rpc values are preserved in order; the first one is the primary RPC.
+    const rpcUrls = parsed.multiValues.rpc;
     const report = await checkChain({
       network,
-      rpcUrl: parsed.values.rpc,
+      rpcUrls,
       timeoutMs,
       config,
     });

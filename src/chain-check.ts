@@ -16,6 +16,7 @@
  */
 import { DEFAULT_CONFIG, type DoctorConfig, type KiteNetwork } from './config.ts';
 import { domainSeparatorHex } from './crypto/eip712.ts';
+import { keccak256Hex } from './crypto/keccak.ts';
 import { DoctorOperationalError } from './errors.ts';
 import { bytesToBigInt, bytesToHex, hexToBytes } from './util/hex.ts';
 import { TOOL_NAME, VERSION } from './version.ts';
@@ -112,7 +113,48 @@ export interface ChainOnChainSummary {
   expectedDomainSeparator: string;
   assetHasCode: boolean | null;
   assetCodeBytes: number | null;
+  /**
+   * Keccak-256 of the full `eth_getCode(asset)` bytecode (lowercase 0x hex),
+   * computed locally; null when no bytecode was returned / the call failed.
+   * Only the hash is surfaced — the full bytecode never enters the report.
+   */
+  assetCodeHash: string | null;
   proxy: ChainProxySummary;
+}
+
+export interface CrossCheckRpcSummary {
+  rpcUrl: string;
+  /** true when the single-RPC check completed without an operational error and had 0 failed findings. */
+  ok: boolean;
+  chainId: number | null;
+  name: string | null;
+  version: string | null;
+  decimals: number | null;
+  symbol: string | null;
+  domainSeparator: string | null;
+  assetHasCode: boolean | null;
+  assetCodeBytes: number | null;
+  assetCodeHash: string | null;
+  proxy: ChainProxySummary;
+  summary: ChainSummary;
+  /**
+   * Present whenever ok is false: the transport/operational error message, or
+   * a short description of the failed single-RPC findings. Absent when ok.
+   */
+  error?: string;
+}
+
+export interface CrossCheckDiscrepancy {
+  field: string;
+  values: Array<{ rpcUrl: string; value: unknown }>;
+}
+
+export interface ChainCrossCheck {
+  rpcCount: number;
+  rpcs: CrossCheckRpcSummary[];
+  comparedFields: string[];
+  discrepancies: CrossCheckDiscrepancy[];
+  verdict: 'pass' | 'fail';
 }
 
 export interface ChainCheckReport {
@@ -140,6 +182,8 @@ export interface ChainCheckReport {
     contractCalls: RpcCallStatus[];
   };
   onChain: ChainOnChainSummary;
+  /** Present only when two or more RPC URLs were given; null for a single-RPC check. */
+  crossCheck: ChainCrossCheck | null;
   findings: ChainFinding[];
   notEvaluated: Array<{ id: string; reason: string }>;
   summary: ChainSummary;
@@ -150,6 +194,13 @@ export interface ChainCheckOptions {
   network?: string;
   /** JSON-RPC URL override; defaults to DEFAULT_RPC_URLS[network]. */
   rpcUrl?: string;
+  /**
+   * One or more JSON-RPC URLs. When two or more are supplied the first is the
+   * primary RPC (drives target/rpc/onChain/findings CHAIN-001..009) and every
+   * URL runs the same read-only checks; CHAIN-010 cross-checks their results.
+   * Takes precedence over `rpcUrl`.
+   */
+  rpcUrls?: string[];
   timeoutMs?: number;
   maxBodyBytes?: number;
   config?: DoctorConfig;
@@ -649,13 +700,179 @@ function finding(
   return { id, status, title, message, evidence };
 }
 
+const COMPARE_FIELD_ORDER = [
+  'chainId',
+  'name',
+  'version',
+  'decimals',
+  'symbol',
+  'domainSeparator',
+  'assetHasCode',
+  'assetCodeHash',
+  'proxy.isEip1967Proxy',
+  'proxy.implementation',
+] as const;
+
+function compareFieldValue(rpc: CrossCheckRpcSummary, field: string): unknown {
+  switch (field) {
+    case 'chainId':
+      return rpc.chainId;
+    case 'name':
+      return rpc.name;
+    case 'version':
+      return rpc.version;
+    case 'decimals':
+      return rpc.decimals;
+    case 'symbol':
+      return rpc.symbol;
+    case 'domainSeparator':
+      return rpc.domainSeparator;
+    case 'assetHasCode':
+      return rpc.assetHasCode;
+    case 'assetCodeHash':
+      return rpc.assetCodeHash;
+    case 'proxy.isEip1967Proxy':
+      return rpc.proxy.isEip1967Proxy;
+    case 'proxy.implementation':
+      return rpc.proxy.implementation;
+    default:
+      return null;
+  }
+}
+
+function normalizeCompareValue(field: string, value: unknown): string {
+  if (
+    typeof value === 'string' &&
+    (field === 'domainSeparator' || field === 'assetCodeHash' || field === 'proxy.implementation')
+  ) {
+    return value.toLowerCase();
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/**
+ * Compare the per-RPC summaries collected from two or more RPC endpoints.
+ *
+ * - Only RPCs that returned a valid `eth_chainId` (chainId !== null) take part
+ *   in field comparison; RPCs that failed earlier (transport error, HTTP
+ *   non-200, malformed eth_chainId) make the verdict `fail` on their own.
+ * - `version` is optional on ERC-20 contracts, so it is compared only when at
+ *   least two RPCs returned a non-null version (null versions are ignored).
+ * - Hex values (domainSeparator, assetCodeHash, proxy.implementation) are
+ *   compared case-insensitively.
+ * - Any RPC with ok=false (operational error or any failed single-RPC check)
+ *   makes the verdict `fail` (consistency cannot be confirmed).
+ */
+export function evaluateCrossCheck(rpcs: CrossCheckRpcSummary[]): {
+  comparedFields: string[];
+  discrepancies: CrossCheckDiscrepancy[];
+  verdict: 'pass' | 'fail';
+} {
+  const participants = rpcs.filter((rpc) => rpc.chainId !== null);
+  const comparedFields: string[] = [];
+  const discrepancies: CrossCheckDiscrepancy[] = [];
+
+  if (participants.length >= 2) {
+    for (const field of COMPARE_FIELD_ORDER) {
+      let entries: Array<{ rpcUrl: string; value: unknown }>;
+      if (field === 'version') {
+        entries = participants
+          .filter((rpc) => rpc.version !== null)
+          .map((rpc) => ({ rpcUrl: rpc.rpcUrl, value: rpc.version }));
+        if (entries.length < 2) continue;
+      } else {
+        entries = participants.map((rpc) => ({
+          rpcUrl: rpc.rpcUrl,
+          value: compareFieldValue(rpc, field),
+        }));
+      }
+      comparedFields.push(field);
+      const distinct = new Set(entries.map((entry) => normalizeCompareValue(field, entry.value)));
+      if (distinct.size > 1) {
+        discrepancies.push({ field, values: entries });
+      }
+    }
+  }
+
+  const anyFailed = rpcs.some((rpc) => !rpc.ok);
+  return {
+    comparedFields,
+    discrepancies,
+    verdict: discrepancies.length === 0 && !anyFailed ? 'pass' : 'fail',
+  };
+}
+
+function summarizeRpcForCrossCheck(
+  rpcUrl: string,
+  result: { report: ChainCheckReport } | { error: string },
+): CrossCheckRpcSummary {
+  if ('error' in result) {
+    return {
+      rpcUrl,
+      ok: false,
+      chainId: null,
+      name: null,
+      version: null,
+      decimals: null,
+      symbol: null,
+      domainSeparator: null,
+      assetHasCode: null,
+      assetCodeBytes: null,
+      assetCodeHash: null,
+      proxy: {
+        isEip1967Proxy: null,
+        implementation: null,
+        implementationHasCode: null,
+        implementationCodeBytes: null,
+      },
+      summary: { pass: 0, warn: 0, fail: 0, total: 0, verdict: 'fail' },
+      error: result.error,
+    };
+  }
+  const { report } = result;
+  const chain = report.onChain;
+  const failedIds = report.findings.filter((item) => item.status === 'fail').map((item) => item.id);
+  const ok = report.summary.fail === 0;
+  const summary: CrossCheckRpcSummary = {
+    rpcUrl,
+    ok,
+    chainId: chain.chainId,
+    name: chain.name,
+    version: chain.version,
+    decimals: chain.decimals,
+    symbol: chain.symbol,
+    domainSeparator: chain.domainSeparator,
+    assetHasCode: chain.assetHasCode,
+    assetCodeBytes: chain.assetCodeBytes,
+    assetCodeHash: chain.assetCodeHash,
+    proxy: { ...chain.proxy },
+    summary: { ...report.summary },
+  };
+  if (!ok) {
+    summary.error = `单 RPC 核验未通过：${failedIds.join(', ')}（${report.summary.fail} fail）`;
+  }
+  return summary;
+}
+
+const CHAIN_010_TITLE = '多 RPC 交叉验证：各 RPC 返回的只读链上结果一致';
+const CHAIN_010_NOT_EVALUATED_REASON = '仅提供一个 RPC，未执行交叉验证';
+
 /**
  * Perform read-only JSON-RPC verification of a configured Kite chain/asset.
  *
- * Transport failures (fetch rejection, timeout) throw
- * `DoctorOperationalError(FETCH_FAILED)`. A reachable RPC that returns HTTP
- * non-200, malformed JSON/JSON-RPC, or chain IDs/token values that disagree
- * with the configuration produces a report whose summary verdict is `fail`.
+ * With one RPC URL (the default) this behaves exactly as before: a single
+ * report (`crossCheck: null`) with CHAIN-001..CHAIN-009 and CHAIN-010 listed
+ * in `notEvaluated`. With two or more URLs (`rpcUrls`, or repeated `--rpc` on
+ * the CLI), each URL runs the full CHAIN-001..CHAIN-009 check sequentially;
+ * the first URL is the primary RPC for `target`/`rpc`/`onChain` and
+ * CHAIN-001..009, and CHAIN-010 compares the per-RPC summaries.
+ *
+ * Transport failures on the primary RPC still throw
+ * `DoctorOperationalError(FETCH_FAILED)`. Transport failures on secondary
+ * RPCs are captured in `crossCheck.rpcs[].error` and fail CHAIN-010 instead of
+ * aborting. A reachable RPC that returns HTTP non-200, malformed JSON/JSON-RPC,
+ * or chain IDs/token values that disagree with the configuration produces a
+ * report whose summary verdict is `fail`.
  */
 export async function checkChain(options: ChainCheckOptions = {}): Promise<ChainCheckReport> {
   const config = options.config ?? DEFAULT_CONFIG;
@@ -674,7 +891,17 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
   if (!chainConfig) {
     throw new DoctorOperationalError('INVALID_OPTIONS', `config has no entry for network ${network}`);
   }
-  const rpcUrl = resolveRpcUrl(options.rpcUrl ?? DEFAULT_RPC_URLS[network]);
+
+  if (options.rpcUrls !== undefined && options.rpcUrls.length === 0) {
+    throw new DoctorOperationalError('INVALID_OPTIONS', 'rpcUrls must contain at least one RPC URL');
+  }
+  const rawRpcUrls =
+    options.rpcUrls !== undefined
+      ? options.rpcUrls
+      : [options.rpcUrl ?? DEFAULT_RPC_URLS[network]];
+  // Validate every URL up front so a bad secondary URL is a usage error (exit 2)
+  // before any network request is made.
+  const rpcUrlList = rawRpcUrls.map((url) => resolveRpcUrl(url));
 
   let expectedDomainSeparator: string;
   try {
@@ -691,6 +918,138 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
     );
   }
 
+  const singleArgs = {
+    network,
+    chainConfig,
+    expectedDomainSeparator,
+    timeoutMs,
+    maxBodyBytes,
+    fetchImpl,
+  };
+
+  // Primary RPC: transport failures propagate as DoctorOperationalError (exit 2).
+  const primaryReport = await runSingleRpcCheck({ ...singleArgs, rpcUrl: rpcUrlList[0] });
+
+  if (rpcUrlList.length === 1) {
+    return {
+      ...primaryReport,
+      crossCheck: null,
+      notEvaluated: [
+        ...primaryReport.notEvaluated,
+        { id: 'CHAIN-010', reason: CHAIN_010_NOT_EVALUATED_REASON },
+      ],
+    };
+  }
+
+  // Secondary RPCs run sequentially in argument order; their transport errors
+  // are captured in the report instead of aborting the whole check.
+  const summaries: CrossCheckRpcSummary[] = [
+    summarizeRpcForCrossCheck(rpcUrlList[0], { report: primaryReport }),
+  ];
+  for (let index = 1; index < rpcUrlList.length; index += 1) {
+    const rpcUrl = rpcUrlList[index];
+    try {
+      const report = await runSingleRpcCheck({ ...singleArgs, rpcUrl });
+      summaries.push(summarizeRpcForCrossCheck(rpcUrl, { report }));
+    } catch (error) {
+      if (error instanceof DoctorOperationalError) {
+        summaries.push(
+          summarizeRpcForCrossCheck(rpcUrl, { error: `${error.code}: ${error.message}` }),
+        );
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  const evaluated = evaluateCrossCheck(summaries);
+  const crossCheck: ChainCrossCheck = {
+    rpcCount: rpcUrlList.length,
+    rpcs: summaries,
+    comparedFields: evaluated.comparedFields,
+    discrepancies: evaluated.discrepancies,
+    verdict: evaluated.verdict,
+  };
+
+  const failedRpcs = summaries
+    .filter((rpc) => !rpc.ok)
+    .map((rpc) => ({ rpcUrl: rpc.rpcUrl, error: rpc.error ?? '未知错误' }));
+
+  const crossFindingEvidence: Record<string, unknown> = {
+    rpcCount: rpcUrlList.length,
+    comparedFields: evaluated.comparedFields,
+    discrepancies: evaluated.discrepancies,
+    failedRpcs,
+  };
+
+  let crossFinding: ChainFinding;
+  if (crossCheck.verdict === 'pass') {
+    crossFinding = finding(
+      'CHAIN-010',
+      'pass',
+      CHAIN_010_TITLE,
+      `跨 ${rpcUrlList.length} 个 RPC 交叉验证通过：${evaluated.comparedFields.length} 个字段（${evaluated.comparedFields.join('、')}）在所有 RPC 间一致`,
+      crossFindingEvidence,
+    );
+  } else {
+    const reasons: string[] = [];
+    if (evaluated.discrepancies.length > 0) {
+      reasons.push(
+        `${evaluated.discrepancies.length} 个字段不一致（${evaluated.discrepancies
+          .map((item) => item.field)
+          .join('、')}）`,
+      );
+    }
+    if (failedRpcs.length > 0) {
+      reasons.push(
+        `${failedRpcs.length} 个 RPC 未通过单 RPC 核验（${failedRpcs
+          .map((item) => `${item.rpcUrl}：${item.error}`)
+          .join('；')}），无法确认一致性`,
+      );
+    }
+    crossFinding = finding(
+      'CHAIN-010',
+      'fail',
+      CHAIN_010_TITLE,
+      `多 RPC 交叉验证失败：${reasons.join('；')}`,
+      crossFindingEvidence,
+    );
+  }
+
+  const findings = [...primaryReport.findings, crossFinding];
+  return {
+    ...primaryReport,
+    crossCheck,
+    findings,
+    summary: summarizeFindings(findings),
+  };
+}
+
+interface SingleRpcCheckArgs {
+  network: KiteNetwork;
+  chainConfig: DoctorConfig['chains'][KiteNetwork];
+  rpcUrl: string;
+  expectedDomainSeparator: string;
+  timeoutMs: number;
+  maxBodyBytes: number;
+  fetchImpl: ChainFetchLike;
+}
+
+/**
+ * Run the complete read-only CHAIN-001..CHAIN-009 check against ONE RPC URL.
+ * Shared by the single-RPC path and by every RPC of a multi-RPC cross-check.
+ */
+async function runSingleRpcCheck(args: SingleRpcCheckArgs): Promise<ChainCheckReport> {
+  const {
+    network,
+    chainConfig,
+    rpcUrl,
+    expectedDomainSeparator,
+    timeoutMs,
+    maxBodyBytes,
+    fetchImpl,
+  } = args;
+
   const onChain: ChainOnChainSummary = {
     chainId: null,
     chainIdHex: null,
@@ -702,6 +1061,7 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
     expectedDomainSeparator,
     assetHasCode: null,
     assetCodeBytes: null,
+    assetCodeHash: null,
     proxy: {
       isEip1967Proxy: null,
       implementation: null,
@@ -834,6 +1194,7 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
       },
       rpc: { chainId: chainCall.status, tokenCalls, contractCalls },
       onChain,
+      crossCheck: null,
       findings,
       notEvaluated,
       summary: summarizeFindings(findings),
@@ -1312,6 +1673,9 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
       } else {
         onChain.assetHasCode = true;
         onChain.assetCodeBytes = parsed.codeBytes;
+        // Hash the complete bytecode locally with Keccak-256 so cross-RPC
+        // comparison can detect bytecode differences without embedding it.
+        onChain.assetCodeHash = keccak256Hex(hexToBytes(callOutcome.result as string));
         findings.push(
           finding('CHAIN-008', 'pass', title, `资产地址存在合约代码（${parsed.codeBytes} 字节）`, {
             ...baseEvidence,
@@ -1504,6 +1868,7 @@ export async function checkChain(options: ChainCheckOptions = {}): Promise<Chain
     },
     rpc: { chainId: chainCall.status, tokenCalls, contractCalls },
     onChain,
+    crossCheck: null,
     findings,
     notEvaluated,
     summary: summarizeFindings(findings),
@@ -1557,6 +1922,59 @@ function summarizeRpcCalls(report: ChainCheckReport): string {
   return parts.join(' · ');
 }
 
+function formatSeparatorPrefix(value: string | null): string {
+  if (value === null) return '—';
+  return value.length > 12 ? `${value.slice(0, 10)}…` : value;
+}
+
+function formatCrossProxy(proxy: ChainProxySummary): string {
+  if (proxy.isEip1967Proxy === true) {
+    const codeNote = proxy.implementationHasCode === false ? '（无代码）' : '';
+    return `代理 → impl=${proxy.implementation ?? '—'}${codeNote}`;
+  }
+  if (proxy.isEip1967Proxy === false) return '非 EIP-1967 代理';
+  return '未检测';
+}
+
+function formatDiscrepancyValue(value: unknown): string {
+  const text = JSON.stringify(value ?? null);
+  return text.length > 100 ? `${text.slice(0, 100)}…` : text;
+}
+
+function formatCrossCheckLines(crossCheck: ChainCrossCheck): string[] {
+  const lines: string[] = [];
+  const fieldsNote =
+    crossCheck.comparedFields.length > 0
+      ? `（${crossCheck.comparedFields.join('、')}）`
+      : '（无可用字段可比较）';
+  lines.push(
+    `交叉验证  : ${crossCheck.verdict.toUpperCase()} — ${crossCheck.rpcCount} 个 RPC · 比对 ${crossCheck.comparedFields.length} 个字段${fieldsNote}`,
+  );
+  crossCheck.rpcs.forEach((rpc, index) => {
+    const code = rpc.assetCodeBytes === null ? '—' : `${rpc.assetCodeBytes}B`;
+    const counts = `pass ${rpc.summary.pass} / warn ${rpc.summary.warn} / fail ${rpc.summary.fail}`;
+    const suffix = rpc.error ? ` · 错误=${rpc.error}` : '';
+    lines.push(
+      `  RPC #${index + 1}  : ${rpc.rpcUrl} · chainId=${formatOptionalNumber(
+        rpc.chainId,
+      )} · domain=${formatSeparatorPrefix(rpc.domainSeparator)} · code=${code} · proxy=${formatCrossProxy(
+        rpc.proxy,
+      )} · ${rpc.ok ? 'pass' : 'fail'}（${counts}）${suffix}`,
+    );
+  });
+  if (crossCheck.discrepancies.length === 0) {
+    lines.push('  不一致  : 无');
+  } else {
+    for (const item of crossCheck.discrepancies) {
+      const values = item.values
+        .map((entry) => `${entry.rpcUrl}=${formatDiscrepancyValue(entry.value)}`)
+        .join('；');
+      lines.push(`  不一致  : ${item.field} → ${values}`);
+    }
+  }
+  return lines;
+}
+
 export function formatChainHumanReport(report: ChainCheckReport): string {
   const lines: string[] = [];
   lines.push(`${report.tool.name} v${report.tool.version} — Kite 链上只读核验`);
@@ -1606,6 +2024,9 @@ export function formatChainHumanReport(report: ChainCheckReport): string {
   lines.push(
     `结论      : ${report.summary.verdict.toUpperCase()} — ${report.summary.pass} pass / ${report.summary.warn} warn / ${report.summary.fail} fail`,
   );
+  if (report.crossCheck !== null) {
+    lines.push(...formatCrossCheckLines(report.crossCheck));
+  }
   lines.push('');
   lines.push(
     '范围说明  : 只读 JSON-RPC（eth_chainId、eth_call、eth_getCode 与 eth_getStorageAt）；不签名、不广播交易、不写入链上状态，也不证明结算。',
