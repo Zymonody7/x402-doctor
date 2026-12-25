@@ -85,6 +85,12 @@ SCAN OPTIONS
 CHECK-CATALOG OPTIONS (OFFLINE — validates every service.yaml / *.service.yaml under <dir>)
   --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
   --out <file>             write the report to <file> instead of stdout
+  --baseline <file>        compare against a previous check-catalog JSON report (stable
+                           issue keys; adds baseline/comparison to JSON, 基线对比 to
+                           human, baselineState to SARIF; read/parse errors exit 2)
+  --fail-on-new            with --baseline: exit 1 only for NEW errors (and NEW warnings
+                           when --fail-on-warn is also given); unchanged issues and fixed
+                           issues do not fail. Without --baseline: usage error (exit 2)
   --fail-on-warn           exit 1 when manifest or catalog warnings exist
   --help                   show check-catalog help
 
@@ -125,12 +131,17 @@ CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId/eth_call/eth_getCode/eth
   --config <file>          JSON config overrides (chains: asset, decimals, eip712, symbol)
 
 EXIT CODES
-  0  no failed rules (warnings allowed unless --fail-on-warn)
+  0  no failed rules (warnings allowed unless --fail-on-warn); with
+     check-catalog --baseline --fail-on-new: no NEW errors (and no new warnings
+     when --fail-on-warn is also given), even if unchanged issues remain
   1  at least one failed rule, an invalid manifest (check-manifest), a
      failing catalog (check-catalog: any invalid manifest or duplicate name),
-     or a scan-manifest endpoint error
+     new errors/warnings under check-catalog --baseline --fail-on-new, or a
+     scan-manifest endpoint error
   2  usage, network, file, directory, invalid manifest (scan-manifest),
-     empty catalog (check-catalog) or offline payment-generation error
+     empty catalog (check-catalog), unreadable/invalid baseline report
+     (check-catalog BASELINE_READ_FAILED / BASELINE_INVALID) or offline
+     payment-generation error
 
 SCOPE
   scan/mock/check-manifest/check-catalog/rules are offline and never broadcast
@@ -220,19 +231,38 @@ Catalog-level findings (not X402 protocol rules):
 
   --format human|json|sarif  human report (default), machine-readable JSON or SARIF 2.1.0
   --out <file>               write the report to <file> instead of stdout
+  --baseline <file>          compare against a previous check-catalog --format json report.
+                             Issues are matched by a stable key (relative path + code +
+                             JSONPath for manifest issues; code + name + sorted files for
+                             catalog findings; messages/line numbers excluded) using
+                             multiset counts. JSON adds baseline{file,summary} and
+                             comparison{new,fixed,unchangedCount,newErrors,newWarnings,
+                             resolvedErrors,resolvedWarnings}; human adds a 基线对比
+                             section; SARIF adds baselineState ("new"|"unchanged") to each
+                             result and records fixed items under runs[0].properties
+                             ["x402Doctor/baseline"].fixed (fixed items are not results).
+  --fail-on-new              requires --baseline. Exit 1 only when comparison.newErrors > 0
+                             (or comparison.newWarnings > 0 when --fail-on-warn is also
+                             given); unchanged/fixed issues never fail. Without
+                             --fail-on-new, exit codes remain the full-report semantics.
   --fail-on-warn             exit 1 when warnings exist (default: only failures exit 1)
 
 Exit codes: 0 all manifests valid and no catalog error (warnings allowed unless
---fail-on-warn), 1 any invalid manifest or catalog-level error (e.g. duplicate
-name), 2 usage / missing or unreadable directory / no manifests found / output
-write error / unreadable manifest. With --format json|sarif, operational errors
-are printed to stdout as { "error": { "code", "message" } }.
+--fail-on-warn), or with --baseline --fail-on-new no new blocking issues; 1 any
+invalid manifest or catalog-level error (e.g. duplicate name), or new blocking
+issues under --baseline --fail-on-new; 2 usage / missing or unreadable directory
+/ no manifests found / output write error / unreadable manifest / unreadable or
+invalid baseline (BASELINE_READ_FAILED / BASELINE_INVALID) / --fail-on-new
+without --baseline. With --format json|sarif, operational errors are printed to
+stdout as { "error": { "code", "message" } }.
 
 Examples:
   x402-doctor check-catalog services/
   x402-doctor check-catalog services/ --format json --out catalog-report.json
   x402-doctor check-catalog services/ --format sarif --out x402-catalog.sarif
   x402-doctor check-catalog services/ --fail-on-warn
+  x402-doctor check-catalog services/ --baseline catalog-baseline.json --fail-on-new
+  x402-doctor check-catalog services/ --baseline catalog-baseline.json --fail-on-new --fail-on-warn --format sarif
 `;
 
 const MOCK_HELP = `x402-doctor mock [options]   (LOCAL MOCK ONLY)
@@ -628,7 +658,7 @@ function formatManifestHuman(result: ManifestCheckResult): string {
 }
 
 function runCheckCatalog(args: string[]): number {
-  const parsed = parseArgs(args, ['format', 'out'], ['fail-on-warn', 'help']);
+  const parsed = parseArgs(args, ['format', 'out', 'baseline'], ['fail-on-warn', 'fail-on-new', 'help']);
   if (parsed.flags.has('help')) {
     process.stdout.write(CHECK_CATALOG_HELP);
     return 0;
@@ -638,8 +668,18 @@ function runCheckCatalog(args: string[]): number {
   }
   const format = parseFormatWithSarif(parsed.values.format);
   const failOnWarn = parsed.flags.has('fail-on-warn');
+  const failOnNew = parsed.flags.has('fail-on-new');
+  const baseline = parsed.values.baseline;
+  if (failOnNew && baseline === undefined) {
+    throw new CliUsageError('--fail-on-new requires --baseline <file>');
+  }
   try {
-    const report = checkCatalog({ directory: parsed.positionals[0], failOnWarn });
+    const report = checkCatalog({
+      directory: parsed.positionals[0],
+      failOnWarn,
+      baseline,
+      failOnNew,
+    });
     let output: string;
     if (format === 'sarif') {
       output = `${formatSarifLog(buildCatalogSarif(report))}\n`;
@@ -661,6 +701,13 @@ function runCheckCatalog(args: string[]): number {
       }
     } else {
       process.stdout.write(output);
+    }
+    if (baseline !== undefined && failOnNew) {
+      const comparison = report.comparison;
+      if (comparison === undefined) return 1; // defensive: baseline always yields comparison
+      if (comparison.newErrors > 0) return 1;
+      if (failOnWarn && comparison.newWarnings > 0) return 1;
+      return 0;
     }
     if (report.summary.verdict === 'fail') return 1;
     const totalWarnings = report.summary.warnings + report.summary.catalogWarnings;

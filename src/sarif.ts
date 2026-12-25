@@ -11,7 +11,11 @@
  * scanned URL (for single `scan`), with the endpoint details in `properties`.
  */
 import { keccak256Hex } from './crypto/keccak.ts';
-import type { CatalogReport } from './check-catalog.ts';
+import {
+  catalogIssueBaselineStates,
+  type CatalogBaselineState,
+  type CatalogReport,
+} from './check-catalog.ts';
 import { RULE_DEFINITIONS, type RuleDefinition, type RuleFinding } from './rules.ts';
 import type { ManifestScanReport } from './scan-manifest.ts';
 import type { ScanReport } from './scanner.ts';
@@ -40,6 +44,8 @@ export interface SarifRule {
 export interface SarifResult {
   ruleId: string;
   ruleIndex?: number;
+  /** Present only when a baseline report was compared (`new` or `unchanged`). */
+  baselineState?: CatalogBaselineState;
   level: SarifLevel;
   message: { text: string };
   locations: Array<{
@@ -64,6 +70,8 @@ export interface SarifRun {
   automationDetails: { id: string };
   results: SarifResult[];
   artifacts?: Array<{ location: { uri: string } }>;
+  /** Run-level property bag, e.g. baseline comparison summary for `check-catalog`. */
+  properties?: Record<string, unknown>;
 }
 
 export interface SarifLog {
@@ -254,6 +262,7 @@ function finalizeLog(
   results: SarifResult[],
   artifacts?: Array<{ location: { uri: string } }>,
   extraRules: readonly SarifRule[] = [],
+  runProperties?: Record<string, unknown>,
 ): SarifLog {
   const rules: SarifRule[] = RULE_DEFINITIONS.filter((definition) =>
     usedRuleIds.has(definition.id),
@@ -283,6 +292,7 @@ function finalizeLog(
     results,
   };
   if (artifacts && artifacts.length > 0) run.artifacts = artifacts;
+  if (runProperties && Object.keys(runProperties).length > 0) run.properties = runProperties;
   return {
     $schema: SARIF_SCHEMA_URL,
     version: SARIF_VERSION,
@@ -411,6 +421,14 @@ export function buildCatalogSarif(report: CatalogReport): SarifLog {
   const usedRuleIds = new Set<string>();
   const artifactUris: string[] = [];
 
+  // When a baseline was compared, annotate each result in canonical issue
+  // order (files -> errors then warnings -> catalog findings) with its
+  // baselineState. Fixed issues are not emitted as SARIF results.
+  const baselineStates = catalogIssueBaselineStates(report);
+  let baselineStateIndex = 0;
+  const nextBaselineState = (): CatalogBaselineState | undefined =>
+    baselineStates ? baselineStates[baselineStateIndex++] : undefined;
+
   const addArtifact = (uri: string): void => {
     if (!artifactUris.includes(uri)) artifactUris.push(uri);
   };
@@ -424,7 +442,8 @@ export function buildCatalogSarif(report: CatalogReport): SarifLog {
     for (const { issue, level } of issueGroups) {
       usedRuleIds.add(issue.code);
       addArtifact(uri);
-      results.push({
+      const baselineState = nextBaselineState();
+      const result: SarifResult = {
         ruleId: issue.code,
         level,
         message: {
@@ -446,7 +465,9 @@ export function buildCatalogSarif(report: CatalogReport): SarifLog {
             message: issue.message,
           }),
         },
-      });
+      };
+      if (baselineState !== undefined) result.baselineState = baselineState;
+      results.push(result);
     }
   }
 
@@ -455,7 +476,8 @@ export function buildCatalogSarif(report: CatalogReport): SarifLog {
     const level: SarifLevel = finding.severity === 'error' ? 'error' : 'warning';
     usedRuleIds.add(finding.code);
     addArtifact(primaryUri);
-    results.push({
+    const baselineState = nextBaselineState();
+    const result: SarifResult = {
       ruleId: finding.code,
       level,
       message: { text: finding.message },
@@ -474,12 +496,37 @@ export function buildCatalogSarif(report: CatalogReport): SarifLog {
           files: finding.files,
         }),
       },
-    });
+    };
+    if (baselineState !== undefined) result.baselineState = baselineState;
+    results.push(result);
   }
 
   const artifacts =
     artifactUris.length > 0 ? artifactUris.map((uri) => ({ location: { uri } })) : undefined;
-  return finalizeLog('x402-doctor/check-catalog', usedRuleIds, results, artifacts, CATALOG_RULE_POOL);
+  const runProperties =
+    report.baseline && report.comparison
+      ? {
+          'x402Doctor/baseline': {
+            file: report.baseline.file,
+            newCount: report.comparison.new.length,
+            fixedCount: report.comparison.fixed.length,
+            unchangedCount: report.comparison.unchangedCount,
+            newErrors: report.comparison.newErrors,
+            newWarnings: report.comparison.newWarnings,
+            resolvedErrors: report.comparison.resolvedErrors,
+            resolvedWarnings: report.comparison.resolvedWarnings,
+            fixed: report.comparison.fixed,
+          },
+        }
+      : undefined;
+  return finalizeLog(
+    'x402-doctor/check-catalog',
+    usedRuleIds,
+    results,
+    artifacts,
+    CATALOG_RULE_POOL,
+    runProperties,
+  );
 }
 
 export function formatSarifLog(log: SarifLog): string {
