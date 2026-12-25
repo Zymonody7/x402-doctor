@@ -1,8 +1,8 @@
 # x402-doctor
 
-**x402 卖方一致性测试套件 + 本地 mock facilitator（v1/v2 卖方端到端）+ manifest 批量扫描 / 目录级 manifest 校验（`check-catalog`）/ SARIF 2.1.0 + 可选 GitHub Action**（面向 Kite 生态，v0.1.0）
+**x402 卖方一致性测试套件 + 本地 mock facilitator（v1/v2 卖方端到端）+ manifest 批量扫描 / 目录级 manifest 校验与基线回归检测（`check-catalog --baseline` / `--fail-on-new`）/ SARIF 2.1.0 + 可选 GitHub Action**（面向 Kite 生态，v0.1.0）
 
-> **English summary:** `x402-doctor` is an original, dependency-free TypeScript/Bun toolkit for sellers implementing x402 payments on Kite. It parses x402 v1 (JSON body) and v2 (`PAYMENT-REQUIRED`) challenges, runs 21 stable consistency rules (`X402-001`..`X402-021`) with pass/warn/fail evidence (including four warn-only header hygiene heuristics: 402 `Cache-Control: no-store` and CORS `Access-Control-Expose-Headers: PAYMENT-REQUIRED` (`X402-018/019`), plus paid-success-200 `Cache-Control` and CORS `Access-Control-Expose-Headers` exposing `PAYMENT-RESPONSE` / v1 `X-PAYMENT-RESPONSE` (`X402-020/021`) after a paid replay), generates real offline EIP-712 / EIP-3009 test signatures, and ships a localhost mock facilitator + seller fixtures for offline end-to-end tests and demos — including a full x402 v1 seller path (`/v1/weather-v1`: v1 JSON body challenge → `X-Payment` → real EIP-712 verification → `X-PAYMENT-RESPONSE`). A composite GitHub Action turns failed rules into a failing CI check. Everything cryptographic (Keccak-256, secp256k1 ECDSA, EIP-712) is implemented locally; automated tests (447 offline tests across 18 files) and demos never touch external networks or broadcast transactions. v0.1.0 also ships four explicit read-only live/catalog commands: `check-catalog` (offline directory-level validation of every `service.yaml` / `*.service.yaml` under a directory, reusing the `check-manifest` rules and adding catalog-level findings `CATALOG-DUPLICATE-NAME` and heuristic `CATALOG-NAME-PATH-MISMATCH`, with human/JSON/SARIF 2.1.0 output and `--out`/`--fail-on-warn`), `facilitator` (one GET `/supported`, 7 stable checks `FAC-001`..`FAC-007`) verifying that a live facilitator advertises x402 v2 `exact` for both Kite networks, `chain-check` (read-only JSON-RPC `eth_chainId`, `eth_call`, `eth_getCode` and `eth_getStorageAt`, 10 stable checks `CHAIN-001`..`CHAIN-010`) verifying the live Kite chain ID, the settlement token's `name()`, `version()`, `decimals()`, `symbol()` and `DOMAIN_SEPARATOR()` against the built-in config, the asset's contract bytecode presence, the EIP-1967 implementation slot, and — when `--rpc` is repeated for two or more RPC URLs — cross-checking the returned values across RPCs (`CHAIN-010`, with a `crossCheck` report section), and `scan-manifest` (batch unpaid scanning of every endpoint in a validated `service.yaml`, with human/JSON/SARIF 2.1.0 output, bounded concurrency and structured skips for unresolved path placeholders). Both `facilitator` and `chain-check` were run against the real public endpoints on 2026-12-17/2026-12-18, and `chain-check` again on 2026-12-21 with the bytecode/proxy checks: mainnet USDC.e passes all 9 CHAIN checks (1798 bytes of contract code, EIP-1967 implementation slot zero so not detected as a proxy); testnet pieUSD passes 8 with 1 warning because its `version()` call reverts (`execution reverted`) while its on-chain `DOMAIN_SEPARATOR()` exactly matches the locally computed EIP-712 separator with `version: "1"` (5193 bytes of code, EIP-1967 slot zero; see `docs/VERIFICATION.md`). The multi-RPC cross-check (`CHAIN-010`) is verified offline with local mock RPC servers only; it has **not** been run against two independent public Kite RPC providers (see `docs/VERIFICATION.md` §2.10). `scan-manifest` is documented with real local-mock runs only; it sends one unpaid HTTP request per manifest endpoint and never sends payment credentials. `check-catalog` is purely local (no network requests); a read-only run against the official `gokite-ai/kite-x402-services` `services/` tree at commit `893a2750` (one manifest, `open-meteo-weather`) passed with 0 errors / 0 warnings / 0 catalog findings (`docs/VERIFICATION.md` §2.9). The v1 mock seller and its paid flow are local offline simulation only: nothing is broadcast and on-chain settlement remains unverified.
+> **English summary:** `x402-doctor` is an original, dependency-free TypeScript/Bun toolkit for sellers implementing x402 payments on Kite. It parses x402 v1 (JSON body) and v2 (`PAYMENT-REQUIRED`) challenges, runs 21 stable consistency rules (`X402-001`..`X402-021`) with pass/warn/fail evidence (including four warn-only header hygiene heuristics: 402 `Cache-Control: no-store` and CORS `Access-Control-Expose-Headers: PAYMENT-REQUIRED` (`X402-018/019`), plus paid-success-200 `Cache-Control` and CORS `Access-Control-Expose-Headers` exposing `PAYMENT-RESPONSE` / v1 `X-PAYMENT-RESPONSE` (`X402-020/021`) after a paid replay), generates real offline EIP-712 / EIP-3009 test signatures, and ships a localhost mock facilitator + seller fixtures for offline end-to-end tests and demos — including a full x402 v1 seller path (`/v1/weather-v1`: v1 JSON body challenge → `X-Payment` → real EIP-712 verification → `X-PAYMENT-RESPONSE`). A composite GitHub Action turns failed rules into a failing CI check. Everything cryptographic (Keccak-256, secp256k1 ECDSA, EIP-712) is implemented locally; automated tests (476 offline tests across 19 files) and demos never touch external networks or broadcast transactions. v0.1.0 also ships four explicit read-only live/catalog commands: `check-catalog` (offline directory-level validation of every `service.yaml` / `*.service.yaml` under a directory, reusing the `check-manifest` rules and adding catalog-level findings `CATALOG-DUPLICATE-NAME` and heuristic `CATALOG-NAME-PATH-MISMATCH`, with human/JSON/SARIF 2.1.0 output, `--out`/`--fail-on-warn`, and optional baseline regression comparison via `--baseline <file>` / `--fail-on-new` using stable line-number-independent issue keys and multiset counting, adding JSON `baseline`/`comparison` fields, a human 基线对比 section and SARIF `baselineState`), `facilitator` (one GET `/supported`, 7 stable checks `FAC-001`..`FAC-007`) verifying that a live facilitator advertises x402 v2 `exact` for both Kite networks, `chain-check` (read-only JSON-RPC `eth_chainId`, `eth_call`, `eth_getCode` and `eth_getStorageAt`, 10 stable checks `CHAIN-001`..`CHAIN-010`) verifying the live Kite chain ID, the settlement token's `name()`, `version()`, `decimals()`, `symbol()` and `DOMAIN_SEPARATOR()` against the built-in config, the asset's contract bytecode presence, the EIP-1967 implementation slot, and — when `--rpc` is repeated for two or more RPC URLs — cross-checking the returned values across RPCs (`CHAIN-010`, with a `crossCheck` report section), and `scan-manifest` (batch unpaid scanning of every endpoint in a validated `service.yaml`, with human/JSON/SARIF 2.1.0 output, bounded concurrency and structured skips for unresolved path placeholders). Both `facilitator` and `chain-check` were run against the real public endpoints on 2026-12-17/2026-12-18, and `chain-check` again on 2026-12-21 with the bytecode/proxy checks: mainnet USDC.e passes all 9 CHAIN checks (1798 bytes of contract code, EIP-1967 implementation slot zero so not detected as a proxy); testnet pieUSD passes 8 with 1 warning because its `version()` call reverts (`execution reverted`) while its on-chain `DOMAIN_SEPARATOR()` exactly matches the locally computed EIP-712 separator with `version: "1"` (5193 bytes of code, EIP-1967 slot zero; see `docs/VERIFICATION.md`). The multi-RPC cross-check (`CHAIN-010`) is verified offline with local mock RPC servers only; it has **not** been run against two independent public Kite RPC providers (see `docs/VERIFICATION.md` §2.10). `scan-manifest` is documented with real local-mock runs only; it sends one unpaid HTTP request per manifest endpoint and never sends payment credentials. `check-catalog` is purely local (no network requests); a read-only run against the official `gokite-ai/kite-x402-services` `services/` tree at commit `893a2750` (one manifest, `open-meteo-weather`) passed with 0 errors / 0 warnings / 0 catalog findings (`docs/VERIFICATION.md` §2.9). The v1 mock seller and its paid flow are local offline simulation only: nothing is broadcast and on-chain settlement remains unverified.
 
 ---
 
@@ -36,6 +36,7 @@
 - **只读链上核验（`chain-check` 命令）**：对 Kite RPC 发送只读 JSON-RPC（1 次 `eth_chainId` + 5 次 `eth_call`：`name()` / `version()` / `decimals()` / `DOMAIN_SEPARATOR()` / `symbol()` + 1 次 `eth_getCode(asset)` + 1 次 `eth_getStorageAt(asset, EIP-1967 实现槽)`；若实现槽非零再对 implementation 地址做 1 次 `eth_getCode`），零依赖实现 ABI 解码（动态 string 与 bytes32 string、bytes32、uint256）、代码/槽值解析，并用本地 EIP-712 实现计算期望 `DOMAIN_SEPARATOR` 与链上值逐字节比对；执行 9 条单 RPC 稳定检查 `CHAIN-001`..`CHAIN-009`（含资产合约存在代码、EIP-1967 代理实现槽与实现地址代码检查，并在本地对完整资产字节码计算 Keccak-256 得到 `onChain.assetCodeHash`）。`--rpc` 可重复给出（`--rpc <url-a> --rpc <url-b> ...`）：对每个 RPC 依次运行完整的 CHAIN-001..009 检查，第一个 RPC 为主 RPC，其余 RPC 的结果摘要写入 `crossCheck`，并由 `CHAIN-010` 比较各 RPC 返回的 chainId / name / version（可用时）/ decimals / symbol / DOMAIN_SEPARATOR / 资产代码存在性与代码哈希 / EIP-1967 代理标志与实现地址是否一致；单个或默认 RPC 不触发交叉验证（`CHAIN-010` 列入 `notEvaluated`，`crossCheck: null`）。默认 testnet，可用 `--network` / `--rpc` 覆盖；不签名、不发交易、不需要私钥或凭证、不查余额、不证明结算。`facilitator`、`chain-check` 与 `scan-manifest` 是仅有的三个显式联网命令，均只在显式运行时联网。
 - **manifest 批量端点扫描（`scan-manifest` 命令）**：先按官方 schema 校验 `service.yaml`（失败退出码 2），从 `base_url` + 每个 `endpoint.path` 构造 URL，对每个可扫描端点用其 `method` 发起**一次未支付 HTTP 请求**并复用 `scanUrl` 的 21 条规则（未支付路径实际评估 17 条；`X402-016/017/020/021` 因未执行支付回放列入 `notEvaluated`）。支持 `{name}` / `:name` 路径占位符（只从 `example_request.query` 的原始值替换，无法解析则结构化跳过、不发请求）、原始类型 query 参数、`--concurrency 1..16`（默认 4，结果顺序稳定）、`--timeout`、`--config`、`--fail-on-warn`、`--include-reports`、`--format human|json|sarif` 以及用于本地 mock/预发的 `--base-url` 覆盖。单个端点网络失败/超时记录为该端点的结构化 `error`（计入 verdict fail、退出码 1），不中断整批；不发送任何支付凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`。
 - **目录级 manifest 批量校验（`check-catalog <dir>` 命令）**：递归发现 `<dir>` 下所有 `service.yaml` 与 `*.service.yaml`（跳过 `.git`/`node_modules`，按相对路径字典序稳定排序），逐文件复用 `check-manifest` 的同一套 `src/manifest.ts` 校验规则，并追加不占用 `X402-*` 编号的目录级 findings：`CATALOG-DUPLICATE-NAME`（多个 manifest 使用相同服务名，error/fail）与 `CATALOG-NAME-PATH-MISMATCH`（有效 manifest 的父目录名与 `name` 不一致，启发式 warning）。支持 `--format human|json|sarif`、`--out <file>`、`--fail-on-warn`；目录不存在/非目录/不可读/未发现 manifest 为 exit 2 结构化错误；任一 manifest 失败或目录级 error 为 exit 1。**纯本地离线，不发任何网络请求**。
+- **目录校验基线对比 / 回归检测（`check-catalog --baseline <file>` / `--fail-on-new`，2026-12-25 新增）**：读取上一次 `check-catalog --format json`（或 `--out`）生成的报告，把 manifest 级问题与目录级 findings 归一化为稳定 key（相对路径 + code + JSONPath；目录 finding 用 code + name + 排序后的 files；不依赖行号或 message），按**多重集合**计数分类为 `new` / `fixed` / `unchanged`。CI 可加 `--fail-on-new` 只让**新增 error**（以及配合 `--fail-on-warn` 时的**新增 warning**）阻断，旧问题即使仍未修复也不阻断（退出码 0；报告 `summary.verdict` 仍如实反映当前目录失败）。JSON 追加 `baseline{file,summary}` 与 `comparison{new,fixed,unchangedCount,newErrors,newWarnings,resolvedErrors,resolvedWarnings}`；human 追加「基线对比」段；SARIF 为每条 result 添加 `baselineState: "new"|"unchanged"`，fixed 项不作为 result 输出而记录在 `runs[0].properties["x402Doctor/baseline"].fixed`。基线文件缺失/不可读 → `BASELINE_READ_FAILED`，非法 JSON/结构不符 → `BASELINE_INVALID`（均 exit 2）；`--fail-on-new` 不带 `--baseline` 为用法错误 exit 2。纯本地读取，无网络请求、无时间戳。
 - **SARIF 2.1.0 输出（`--format sarif`）**：`scan-manifest`、`check-catalog` 与单个 `scan` 均可输出合规 SARIF 2.1.0（`$schema`、`version`、`runs[].tool.driver.rules` 仅含实际出现的规则、`results` 将 fail → `error` / warn → `warning`、pass 不输出、`artifactLocation.uri` 规范化为 manifest 路径/URL、`region.startLine: 1`、稳定 `partialFingerprints`、`properties` 携带端点与 evidence）；`check-catalog` 使用 `MF-*` manifest 校验规则（`MF-PARSE`/`MF-TYPE`/`MF-REQUIRED`/`MF-VALUE`/`MF-CONDITIONAL`/`MF-UNKNOWN-KEY`）与 `CATALOG-DUPLICATE-NAME`/`CATALOG-NAME-PATH-MISMATCH`，`artifactLocation.uri` 为相对目录路径。端点请求错误使用合成规则 ID `X402-NET`（不属于 21 条协议规则）。可用于 GitHub code scanning（见 §6.13 示例与未验证声明）。
 - **CLI**：`scan`、`mock`、`check-manifest`、`check-catalog`、`scan-manifest`、`facilitator`、`chain-check`、`rules`，支持人类可读报告与 `--format json`（`scan` / `scan-manifest` / `check-catalog` 还支持 `sarif`），退出码区分规则失败与运行失败。
 - **Manifest 校验**：`check-manifest` 按官方 `gokite-ai/kite-x402-services` 的 `schema/service.schema.json` 核心约束校验 `service.yaml`（零依赖，使用 Bun 内置 YAML 解析）；`parseManifestText/File` 同时导出校验后的类型化 manifest 供 `scan-manifest` 复用；`check-catalog` 复用同一校验函数批量校验目录。
@@ -115,7 +116,7 @@
         │                                 │                                 │
         ▼                                 └──────────────┬──────────────────┘
   Report (src/report.ts)                                 ▼
-  human / JSON / SARIF 2.1.0 + 退出码       tests/（447 个离线测试）
+  human / JSON / SARIF 2.1.0 + 退出码       tests/（476 个离线测试）
 
   Manifest 批量扫描（显式只读未支付 live 请求）:
   ScanManifest (src/scan-manifest.ts) — validate service.yaml → build URLs → scanUrl ×N (bounded concurrency) → human/JSON
@@ -139,7 +140,7 @@ x402-doctor/
 ├── examples/service.yaml          # 可校验的虚构测试网 manifest 示例
 ├── scripts/action-scan.sh
 ├── src/
-│   ├── cli.ts                     # scan / mock / check-manifest / scan-manifest / facilitator / chain-check / rules
+│   ├── cli.ts                     # scan / mock / check-manifest / check-catalog / scan-manifest / facilitator / chain-check / rules
 │   ├── config.ts                  # Kite 网络/资产默认值与 --config 覆盖
 │   ├── parser.ts                  # v1/v2 challenge 解析与结构化错误
 │   ├── rules.ts                   # 21 条 X402 规则与汇总（含 402/付费 200 头部卫生 X402-018..021）
@@ -150,14 +151,15 @@ x402-doctor/
 │   ├── chain-check.ts             # 只读 JSON-RPC 链上核验（CHAIN-001..CHAIN-010）、多 RPC 交叉验证、ABI/代码/存储槽解析与 EIP-1967
 │   ├── mock.ts                    # localhost mock facilitator + clean/leaky/sloppy/broken/v1 卖方 + 上游
 │   ├── manifest.ts                # service.yaml 校验 + 类型化解析（scan-manifest 复用）
+│   ├── check-catalog.ts           # 目录级 manifest 校验、稳定 issue key、基线对比（--baseline / --fail-on-new）
 │   ├── scan-manifest.ts           # manifest 批量未支付扫描、URL 构建、并发池、报告格式化
-│   ├── sarif.ts                   # SARIF 2.1.0 生成（X402-001..021 + 合成 X402-NET）
+│   ├── sarif.ts                   # SARIF 2.1.0 生成（X402-001..021 + 合成 X402-NET + MF-*/CATALOG-* + baselineState）
 │   ├── report.ts                  # human / JSON 报告渲染
 │   ├── test-keys.ts               # 公开、确定性的 TEST-ONLY 密钥
 │   ├── errors.ts / version.ts
 │   ├── crypto/{keccak,secp256k1,eip712}.ts
 │   └── util/{address,base64,hex,stable-json}.ts
-└── tests/                         # 18 个测试文件、447 个测试
+└── tests/                         # 19 个测试文件、476 个测试
 ```
 
 ---
@@ -169,7 +171,7 @@ x402-doctor/
 ```bash
 cd x402-doctor
 bun --version          # 开发验证环境：1.4.5
-bun test               # 447 pass / 0 fail (18 files)
+bun test               # 476 pass / 0 fail (19 files)
 bun src/cli.ts --help
 ```
 
@@ -445,9 +447,11 @@ bun src/cli.ts check-catalog services/
 bun src/cli.ts check-catalog services/ --format json --out catalog-report.json
 bun src/cli.ts check-catalog services/ --format sarif --out x402-catalog.sarif
 bun src/cli.ts check-catalog services/ --fail-on-warn
+bun src/cli.ts check-catalog services/ --baseline catalog-baseline.json --fail-on-new
+bun src/cli.ts check-catalog services/ --baseline catalog-baseline.json --fail-on-new --fail-on-warn --format sarif --out x402-catalog.sarif
 ```
 
-**发现与校验规则（已由 `tests/check-catalog.test.ts` 固定）：**
+**发现与校验规则（已由 `tests/check-catalog.test.ts` 固定；基线对比由 `tests/catalog-baseline.test.ts` 固定）：**
 
 - **文件发现**：递归遍历 `<dir>`，只收集文件名为 `service.yaml` 或 `*.service.yaml` 的文件（大小写不敏感；`other.yaml`、`service.yml`、`SERVICE.yaml.bak` 等一律忽略；不跟随符号链接目录）；跳过 `.git` 与 `node_modules` 目录。相对路径统一为 `/` 分隔，并按 code unit 字典序稳定排序（报告与 SARIF 均使用该相对路径，不含绝对路径或时间戳）。
 - **逐文件校验**：直接调用 `parseManifestFile`（与 `check-manifest` 完全相同的 `src/manifest.ts` 规则与错误码 `MF-PARSE`/`MF-TYPE`/`MF-REQUIRED`/`MF-VALUE`/`MF-CONDITIONAL`/`MF-UNKNOWN-KEY`），不重复实现规则。每文件输出 `file`（相对路径）、`ok`、`name`/`status`/`network`、`base_url`（仅有效 manifest 提供，否则 `null`）、`errors[]`、`warnings[]`、`summary: { errors, warnings }`。
@@ -455,11 +459,147 @@ bun src/cli.ts check-catalog services/ --fail-on-warn
   - `CATALOG-DUPLICATE-NAME`（`severity: "error"`）：多个 manifest 声明了相同的 `name`（含其他字段无效但可读出 `name` 的 manifest）→ 每个重复 name 一条，`files[]` 按路径排序列出所有涉及文件；计入 `catalogErrors`，使 verdict 为 `fail`、退出码 1。
   - `CATALOG-NAME-PATH-MISMATCH`（`severity: "warning"`，**本项目启发式约定**不是官方 schema 要求）：有效 manifest 的相对路径存在父目录，且父目录最后一段与 `name` 不一致（官方约定是 `services/<name>/service.yaml`；根目录直接的 `service.yaml` 不检查）→ 每条一个文件；计入 `catalogWarnings`，默认不使 verdict 失败，`--fail-on-warn` 时退出码 1。
   - 其余 schema 字段（`status`/`network`/`base_url` 等）完全由 manifest 校验覆盖，不重复检查；不提供 `--require-live` 等网络/部署检查。
-- **JSON 报告**：`reportVersion: 1`、`tool`、`target: { directory }`（命令行传入的目录字符串）、`scope: { staticManifestChecksOnly: true, networkRequestsSent: false, onChainSettlementVerified: false }`、`options: { failOnWarn }`、`files[]`、`catalogFindings[]`（`code`/`severity`/`message`/`name`/`files`）、`summary: { filesTotal, filesPass, filesFail, errors, warnings, catalogFindings, catalogErrors, catalogWarnings, verdict: "pass"|"fail" }`。`errors`/`warnings` 是 manifest 级问题总数；`catalogFindings` 是目录级 finding 总数（其中 `catalogErrors`/`catalogWarnings` 分开计数）；`verdict = "fail"` 当且仅当 `filesFail > 0 || catalogErrors > 0`。
-- **`--format sarif`**：复用 `src/sarif.ts` 生成 SARIF 2.1.0，只输出问题（pass 的 manifest 不产生 result）：manifest `errors[]` → `level: "error"`、`warnings[]` → `level: "warning"`，`ruleId` 为 `MF-*` 错误码（`driver.rules` 提供 `MANIFEST_SARIF_RULES` 元数据，默认级别 error）；`locations[0].physicalLocation.artifactLocation.uri` 为该 manifest 相对目录路径（无绝对路径/百分号编码后的相对 URI），`region.startLine` 固定为 `1`（manifest 校验结果只有 JSONPath，没有源码行号；JSONPath 放在 `properties.path`）。`CATALOG-DUPLICATE-NAME` 映射为一条 `error` result（位置指向首个涉及文件，`properties.files` 列出全部）；`CATALOG-NAME-PATH-MISMATCH` 映射为 `warning` result（`defaultConfiguration.level: "warning"`，`properties.heuristic: true`）。`runs[0].automationDetails.id = "x402-doctor/check-catalog"`，`partialFingerprints["x402Doctor/v1"]` 稳定；`artifacts` 列出去重后的涉及文件 URI。
+- **JSON 报告**：`reportVersion: 1`、`tool`、`target: { directory }`（命令行传入的目录字符串）、`scope: { staticManifestChecksOnly: true, networkRequestsSent: false, onChainSettlementVerified: false }`、`options: { failOnWarn }`、`files[]`、`catalogFindings[]`（`code`/`severity`/`message`/`name`/`files`）、`summary: { filesTotal, filesPass, filesFail, errors, warnings, catalogFindings, catalogErrors, catalogWarnings, verdict: "pass"|"fail" }`。`errors`/`warnings` 是 manifest 级问题总数；`catalogFindings` 是目录级 finding 总数（其中 `catalogErrors`/`catalogWarnings` 分开计数）；`verdict = "fail"` 当且仅当 `filesFail > 0 || catalogErrors > 0`。不带 `--baseline` 时结构不变（不含 `baseline`/`comparison`，`options` 仅 `{ failOnWarn }`）；带 `--baseline` 时在末尾追加 `baseline` 与 `comparison`（见下文「基线对比」），`options` 追加 `failOnNew`。
+- **`--format sarif`**：复用 `src/sarif.ts` 生成 SARIF 2.1.0，只输出问题（pass 的 manifest 不产生 result）：manifest `errors[]` → `level: "error"`、`warnings[]` → `level: "warning"`，`ruleId` 为 `MF-*` 错误码（`driver.rules` 提供 `MANIFEST_SARIF_RULES` 元数据，默认级别 error）；`locations[0].physicalLocation.artifactLocation.uri` 为该 manifest 相对目录路径（无绝对路径/百分号编码后的相对 URI），`region.startLine` 固定为 `1`（manifest 校验结果只有 JSONPath，没有源码行号；JSONPath 放在 `properties.path`）。`CATALOG-DUPLICATE-NAME` 映射为一条 `error` result（位置指向首个涉及文件，`properties.files` 列出全部）；`CATALOG-NAME-PATH-MISMATCH` 映射为 `warning` result（`defaultConfiguration.level: "warning"`，`properties.heuristic: true`）。`runs[0].automationDetails.id = "x402-doctor/check-catalog"`，`partialFingerprints["x402Doctor/v1"]` 稳定；`artifacts` 列出去重后的涉及文件 URI。带 `--baseline` 时每条 result 追加 `baselineState: "new" | "unchanged"`，`runs[0].properties["x402Doctor/baseline"]` 记录基线文件、计数与 fixed 项明细（fixed 不作为 result 输出）。
 - **`--out <file>`**：把报告（human/JSON/SARIF 均可）写入文件，stdout 为空；父目录不存在或写入失败 → `OUTPUT_WRITE_FAILED`，退出码 2（JSON/SARIF 模式下错误 JSON 写到 stdout）。
-- **退出码**：`0` = 所有 manifest 通过且无目录级 error（warning 允许，除非 `--fail-on-warn` 且存在 manifest warning 或 catalog warning）；`1` = 任一 manifest 校验失败或存在目录级 error（如重复 `name`）；`2` = CLI 用法错误、目录不存在（`DIRECTORY_NOT_FOUND`）、不是目录（`NOT_A_DIRECTORY`）、目录不可读（`DIRECTORY_READ_FAILED`）、未发现任何 manifest（`CATALOG_EMPTY`）、manifest 读取失败（`FILE_READ_FAILED`）或 `OUTPUT_WRITE_FAILED`。`--format json|sarif` 时这些错误以 `{ "error": { "code", "message" } }` 写到 stdout（用法错误仍写 stderr）。
-- **范围**：只读本地文件做静态 manifest 校验，**不发任何网络请求**、不检查服务是否已部署或可支付、不验证链上结算。
+- **退出码**：`0` = 所有 manifest 通过且无目录级 error（warning 允许，除非 `--fail-on-warn` 且存在 manifest warning 或 catalog warning）；`1` = 任一 manifest 校验失败或存在目录级 error（如重复 `name`）；`2` = CLI 用法错误、目录不存在（`DIRECTORY_NOT_FOUND`）、不是目录（`NOT_A_DIRECTORY`）、目录不可读（`DIRECTORY_READ_FAILED`）、未发现任何 manifest（`CATALOG_EMPTY`）、manifest 读取失败（`FILE_READ_FAILED`）、`OUTPUT_WRITE_FAILED`、基线文件不可读（`BASELINE_READ_FAILED`）、基线 JSON 非法或结构不符（`BASELINE_INVALID`）或 `--fail-on-new` 未同时给出 `--baseline`（用法错误）。`--format json|sarif` 时这些运维错误以 `{ "error": { "code", "message" } }` 写到 stdout（用法错误仍写 stderr）。
+- **范围**：只读本地文件做静态 manifest 校验（含 `--baseline` 指定的本地 JSON 报告），**不发任何网络请求**、不检查服务是否已部署或可支付、不验证链上结算。
+
+**基线对比 / 回归检测（`--baseline <file>`、`--fail-on-new`，2026-12-25 新增；`tests/catalog-baseline.test.ts` 29 tests）：**
+
+- **读取与校验**：`--baseline <file>` 读取上一次 `check-catalog --format json`（或 `--out`）生成的 JSON 报告；文件不存在/不可读 → `BASELINE_READ_FAILED`（exit 2）；非法 JSON 或结构不符（要求 `reportVersion: 1`、`files[]` 每项含 `file`/`errors[]`/`warnings[]` 且问题含 string `code`/`path`/`message`、`catalogFindings[]` 含合法 `code`/`severity`/`files`/`name`/`message`、`summary` 含全部计数字段与 `verdict`）→ `BASELINE_INVALID`（exit 2）。`--fail-on-new` 未同时给 `--baseline` → 用法错误（exit 2，stderr）。
+- **稳定 key（不依赖行号与 message）**：
+  - manifest 级问题：`manifest:<error|warning>:JSON[相对文件路径, code, JSONPath]`（如 `manifest:error:["epsilon/service.yaml","MF-REQUIRED","$.description"]`）。
+  - 目录级 finding：`catalog:<error|warning>:JSON[code, name, 排序后的 files[]]`（`files` 顺序与 `message` 文本不影响匹配）。
+- **多重集合对比**：按 key 计数，不是简单集合。对每个 key，本次出现的**前 `min(本次次数, 基线次数)` 次**（按报告规范顺序）计为 `unchanged`，多出的按本次顺序计为 `new`；基线中未被匹配的剩余次数（按基线顺序）计为 `fixed`。`new` 项保留本次问题字段（`kind`/`severity`/`code`/`file`/`files`/`path`/`name`/`message`/`key`），`fixed` 项保留基线问题字段。
+- **JSON 扩展**：带 `--baseline` 时顶层追加 `baseline: { file, summary }`（`file` 为传入路径原文，`summary` 为基线报告的 `summary` 原样拷贝；**不含时间戳**，相同输入重复运行输出逐字节一致）与 `comparison: { new[], fixed[], unchangedCount, newErrors, newWarnings, resolvedErrors, resolvedWarnings }`；`options` 变为 `{ failOnWarn, failOnNew }`。`newErrors`/`newWarnings` 统计 `new[]` 中 error/warning 数（含 manifest 与 catalog 问题）；`resolvedErrors`/`resolvedWarnings` 统计 `fixed[]` 中 error/warning 数。
+- **human 报告**：在 `汇总` 之后、`校验依据` 之前追加「基线对比」段：`基线文件`、`基线汇总`（基线报告的汇总结论）、`对比计数`（new/fixed/unchanged 及 error/warning 拆分）、`新增明细` 与 `已修复明细`（每类最多列 20 条，超出显示 `… 还有 N 条（完整列表见 --format json）`；为空显示 `无`）。
+- **SARIF 扩展**：带 `--baseline` 时每条 result 添加 `baselineState: "new" | "unchanged"`（同一 key 前 `min(本次,基线)` 次为 `unchanged`，多出的为 `new`；顺序与 JSON `new[]` 一致，`partialFingerprints`/`locations`/`artifacts` 不变）。SARIF 2.1.0 没有 `fixed` result 状态，因此 `fixed` 项**不输出为 result**，而是记录在 `runs[0].properties["x402Doctor/baseline"]`（`file`、`newCount`、`fixedCount`、`unchangedCount`、`newErrors`、`newWarnings`、`resolvedErrors`、`resolvedWarnings` 与 `fixed[]` 明细）。
+- **退出码语义**：不带 `--baseline` 或带 `--baseline` 但不带 `--fail-on-new` 时沿用全量语义（`verdict === "fail"` → 1；`--fail-on-warn` 且存在任一 warning → 1；否则 0）。带 `--baseline --fail-on-new` 时只看**新增**：`comparison.newErrors > 0` → 1；否则 `--fail-on-warn` 且 `comparison.newWarnings > 0` → 1；否则 0——**旧 error / 旧 warning 即使仍未修复也不阻断**，且报告里的 `summary.verdict` 仍如实反映当前目录状态（不做修改）。新增 warning 在未给 `--fail-on-warn` 时退出码 0。
+
+**本地虚构目录基线对比演示（2026-12-25；`/tmp/x402-catalog-baseline-demo`，全部虚构）：** 基线快照 `alpha/service.yaml`（有效）、`beta/service.yaml`（缺 `description` + `schema: 2` → 2 error）、`delta/service.yaml`（name 为 `gamma` → 1 catalog warning），运行 `bun src/cli.ts check-catalog /tmp/x402-catalog-baseline-demo/catalog --format json --out /tmp/x402-catalog-baseline-demo/baseline.json`（退出码 1）。随后修复 `beta`、修正（保持）`delta`、新增 `epsilon/service.yaml`（同类 2 error）与 `fresh/service.yaml`（name 为 `other` → 新 catalog warning），再运行：
+
+```text
+$ bun src/cli.ts check-catalog /tmp/x402-catalog-baseline-demo/catalog --baseline /tmp/x402-catalog-baseline-demo/baseline.json --fail-on-new
+x402-doctor v0.1.0 — service.yaml 目录批量校验
+
+目录      : /tmp/x402-catalog-baseline-demo/catalog
+结论      : FAIL — 5 个 manifest（4 pass / 1 fail）· 2 error(s) / 0 warning(s) · 2 catalog finding(s)（0 error / 2 warning）
+校验范围  : 仅静态 manifest 校验（存在 warning；--fail-on-warn 时可阻断）
+
+范围说明  : 仅读取本地 service.yaml / *.service.yaml 并复用 check-manifest 规则；不发任何网络请求、不检查服务是否部署或可支付、不验证链上结算。
+
+文件结果
+--------
+[PASS] alpha/service.yaml  name=alpha · status=testnet · network=eip155:2368 · base_url=https://seller.example.com · 0 error(s) / 0 warning(s)
+[PASS] beta/service.yaml  name=beta · status=testnet · network=eip155:2368 · base_url=https://seller.example.com · 0 error(s) / 0 warning(s)
+[PASS] delta/service.yaml  name=gamma · status=testnet · network=eip155:2368 · base_url=https://seller.example.com · 0 error(s) / 0 warning(s)
+[FAIL] epsilon/service.yaml  name=epsilon · status=testnet · network=eip155:2368 · base_url=— · 2 error(s) / 0 warning(s)
+      [ERROR] MF-REQUIRED $.description: description is required
+      [ERROR] MF-VALUE $.schema: must be the integer 1
+[PASS] fresh/service.yaml  name=other · status=testnet · network=eip155:2368 · base_url=https://seller.example.com · 0 error(s) / 0 warning(s)
+
+目录级问题
+----------
+[WARN] CATALOG-NAME-PATH-MISMATCH manifest 所在目录 "delta" 与服务名 "gamma" 不一致（约定为 <name>/service.yaml；启发式警告）
+[WARN] CATALOG-NAME-PATH-MISMATCH manifest 所在目录 "fresh" 与服务名 "other" 不一致（约定为 <name>/service.yaml；启发式警告）
+
+汇总      : filesTotal=5 filesPass=4 filesFail=1 errors=2 warnings=0 catalogFindings=2 catalogErrors=0 catalogWarnings=2 verdict=fail
+
+基线对比
+--------
+基线文件  : /tmp/x402-catalog-baseline-demo/baseline.json
+基线汇总  : filesTotal=3 filesPass=2 filesFail=1 errors=2 warnings=0 catalogFindings=1 catalogErrors=0 catalogWarnings=1 verdict=fail
+对比计数  : new=3（error 2 / warning 1）· fixed=2（error 2 / warning 0）· unchanged=1
+新增明细:
+      [ERROR] manifest epsilon/service.yaml MF-REQUIRED $.description: description is required
+      [ERROR] manifest epsilon/service.yaml MF-VALUE $.schema: must be the integer 1
+      [WARN] catalog CATALOG-NAME-PATH-MISMATCH (fresh/service.yaml): manifest 所在目录 "fresh" 与服务名 "other" 不一致（约定为 <name>/service.yaml；启发式警告）
+已修复明细:
+      [ERROR] manifest beta/service.yaml MF-REQUIRED $.description: description is required
+      [ERROR] manifest beta/service.yaml MF-VALUE $.schema: must be the integer 1
+校验依据: gokite-ai/kite-x402-services schema/service.schema.json (slice at commit 893a2750).
+```
+
+退出码 `1`（存在新增 error）。同一目录若没有新增 error/warning，`--fail-on-new` 退出码为 `0`（即使仍有未修复的旧 issue）；新增 warning 只有同时给 `--fail-on-warn` 时才退出 `1`。`--format json` 追加片段（节选）：
+
+```json
+{
+  "options": { "failOnWarn": false, "failOnNew": true },
+  "baseline": {
+    "file": "/tmp/x402-catalog-baseline-demo/baseline.json",
+    "summary": {
+      "filesTotal": 3,
+      "filesPass": 2,
+      "filesFail": 1,
+      "errors": 2,
+      "warnings": 0,
+      "catalogFindings": 1,
+      "catalogErrors": 0,
+      "catalogWarnings": 1,
+      "verdict": "fail"
+    }
+  },
+  "comparison": {
+    "new": [
+      {
+        "kind": "manifest-error",
+        "severity": "error",
+        "code": "MF-REQUIRED",
+        "file": "epsilon/service.yaml",
+        "files": ["epsilon/service.yaml"],
+        "path": "$.description",
+        "name": "epsilon",
+        "message": "description is required",
+        "key": "manifest:error:[\"epsilon/service.yaml\",\"MF-REQUIRED\",\"$.description\"]"
+      },
+      {
+        "kind": "catalog-warning",
+        "severity": "warning",
+        "code": "CATALOG-NAME-PATH-MISMATCH",
+        "file": "fresh/service.yaml",
+        "files": ["fresh/service.yaml"],
+        "path": null,
+        "name": "other",
+        "message": "manifest 所在目录 \"fresh\" 与服务名 \"other\" 不一致（约定为 <name>/service.yaml；启发式警告）",
+        "key": "catalog:warning:[\"CATALOG-NAME-PATH-MISMATCH\",\"other\",[\"fresh/service.yaml\"]]"
+      }
+    ],
+    "fixed": [
+      {
+        "kind": "manifest-error",
+        "severity": "error",
+        "code": "MF-REQUIRED",
+        "file": "beta/service.yaml",
+        "files": ["beta/service.yaml"],
+        "path": "$.description",
+        "name": "beta",
+        "message": "description is required",
+        "key": "manifest:error:[\"beta/service.yaml\",\"MF-REQUIRED\",\"$.description\"]"
+      }
+    ],
+    "unchangedCount": 1,
+    "newErrors": 2,
+    "newWarnings": 1,
+    "resolvedErrors": 2,
+    "resolvedWarnings": 0
+  }
+}
+```
+
+（上例节选省略 `new[]` 的第 2 条 `MF-VALUE` 与 `fixed[]` 的第 2 条；完整输出由上述本地命令真实产生。）`--format sarif` 同一 demo（`--baseline ... --fail-on-new --fail-on-warn`，退出码 1）的 result 摘要：`MF-REQUIRED`(epsilon, `new`)、`MF-VALUE`(epsilon, `new`)、`CATALOG-NAME-PATH-MISMATCH`(delta, `unchanged`)、`CATALOG-NAME-PATH-MISMATCH`(fresh, `new`)；`beta` 的 2 条已修复 error 不输出为 result，而是出现在 `runs[0].properties["x402Doctor/baseline"]`：`{"file":"/tmp/x402-catalog-baseline-demo/baseline.json","newCount":3,"fixedCount":2,"unchangedCount":1,"newErrors":2,"newWarnings":1,"resolvedErrors":2,"resolvedWarnings":0,"fixed":[...]}`。完整 SARIF result 示例（同一 demo 的 `epsilon/service.yaml` `MF-VALUE`，`baselineState: "new"`；`partialFingerprints` 摘要以 `0x...` 省略）：
+
+```json
+{
+  "ruleId": "MF-VALUE",
+  "level": "error",
+  "baselineState": "new",
+  "message": { "text": "[epsilon/service.yaml] $.schema: must be the integer 1" },
+  "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "epsilon/service.yaml" }, "region": { "startLine": 1 } } }],
+  "properties": { "manifestFile": "epsilon/service.yaml", "name": "epsilon", "code": "MF-VALUE", "path": "$.schema", "status": "error" },
+  "partialFingerprints": { "x402Doctor/v1": "0x..." }
+}
+```
 
 **本地虚构目录演示（2026-12-23；`/tmp/x402-catalog-demo`，含 `alpha/service.yaml`、`nested/alpha/service.yaml`（重复 name）、`gamma/service.yaml`（name 为 `delta`，目录名不一致）、`beta/service.yaml`（缺字段 + `schema: 2`）；不涉及真实服务）：**
 
@@ -904,6 +1044,7 @@ Base URL  : http://127.0.0.1:4031
 - `X402-NET` 是**合成操作规则**（`properties.synthetic: true`），专门表示 `scan-manifest` 中某个端点的未支付请求失败（网络错误/超时等），不计入 21 条稳定协议规则，也不出现在 `rules` 目录中。
 - `X402-018`..`X402-021` 的 warn 结果在 SARIF 中映射为 `level: "warning"`（不是 `error`），且 `defaultConfiguration.level` 也为 `"warning"`，与它们“仅 warn、从不 fail”的实际严重度一致；其余目录规则与 `X402-NET` 的 `defaultConfiguration.level` 保持 `"error"`（实际 result 级别仍按 finding 状态映射）；当它们 pass 时不产生 result。`X402-020/021` 的 SARIF rule `properties` 为 `{ group: "headers", when: "paid-probe" }`。
 - `check-catalog --format sarif` 的 `automationDetails.id` 为 `x402-doctor/check-catalog`；manifest 错误/警告使用 `MF-PARSE`、`MF-TYPE`、`MF-REQUIRED`、`MF-VALUE`、`MF-CONDITIONAL`、`MF-UNKNOWN-KEY`（默认级别 `error`），目录级使用 `CATALOG-DUPLICATE-NAME`（`error`）与 `CATALOG-NAME-PATH-MISMATCH`（`warning`，`properties.heuristic: true`）；`artifactLocation.uri` 为相对目录路径，`region.startLine` 为 `1`，JSONPath 在 `properties.path`；详见 §6.7.1。
+- `check-catalog --format sarif --baseline <file>` 时每条 result 增加 SARIF 标准字段 `baselineState: "new" | "unchanged"`（`fixed` 项不输出为 result，因为 SARIF 2.1.0 没有 fixed 状态；改记在 `runs[0].properties["x402Doctor/baseline"]` 的计数与 `fixed[]` 明细中）；`driver.rules`/`ruleIndex`/`partialFingerprints`/`locations`/`artifacts` 与不带 `--baseline` 时一致；详见 §6.7.1「基线对比」。
 
 本地 mock 真实运行（与 §6.12 同一命令，`--format sarif`）输出片段：
 
@@ -1002,11 +1143,11 @@ steps:
 
 | 退出码 | 含义 |
 |---|---|
-| `0` | 没有失败规则（警告默认不导致非零；加 `--fail-on-warn` 后警告也返回 1；`chain-check` 的 warn 与 `scan-manifest` 的 skipped 不阻断；`check-catalog` 的 warning 默认不阻断） |
-| `1` | 至少一条规则 fail（`scan`、`scan-manifest`、`facilitator` 或 `chain-check`）；或 `scan-manifest` 存在端点级 `error`（如 `FETCH_FAILED`/超时）；或 `check-manifest` 校验失败；或 `check-catalog` 任一 manifest 失败 / 目录级 error（如重复 `name`） / `--fail-on-warn` 且存在 warning；或 Action 脚本扫描失败 |
-| `2` | 用法/配置/网络/文件/目录/支付生成错误（doctor 未能完成检查；`chain-check` 的 `INVALID_RPC_URL`、`FETCH_FAILED` 也属此类；`scan-manifest` 的 `FILE_READ_FAILED`、`MANIFEST_INVALID`、`MANIFEST_NO_BASE_URL`、`INVALID_BASE_URL`、`INVALID_OPTIONS` 亦同；`check-catalog` 的 `DIRECTORY_NOT_FOUND`、`NOT_A_DIRECTORY`、`DIRECTORY_READ_FAILED`、`CATALOG_EMPTY`、`FILE_READ_FAILED`、`OUTPUT_WRITE_FAILED` 亦同）；`--format json|sarif` 时输出 `{ "error": { "code", "message" } }` |
+| `0` | 没有失败规则（警告默认不导致非零；加 `--fail-on-warn` 后警告也返回 1；`chain-check` 的 warn 与 `scan-manifest` 的 skipped 不阻断；`check-catalog` 的 warning 默认不阻断）；或 `check-catalog --baseline <file> --fail-on-new` 时没有新增阻断项（无 new error；若同时 `--fail-on-warn` 也无 new warning——即使仍有未修复的旧 issue） |
+| `1` | 至少一条规则 fail（`scan`、`scan-manifest`、`facilitator` 或 `chain-check`）；或 `scan-manifest` 存在端点级 `error`（如 `FETCH_FAILED`/超时）；或 `check-manifest` 校验失败；或 `check-catalog` 任一 manifest 失败 / 目录级 error（如重复 `name`） / `--fail-on-warn` 且存在 warning / `--baseline --fail-on-new` 且存在 new error（或配合 `--fail-on-warn` 的 new warning）；或 Action 脚本扫描失败 |
+| `2` | 用法/配置/网络/文件/目录/支付生成错误（doctor 未能完成检查；`chain-check` 的 `INVALID_RPC_URL`、`FETCH_FAILED` 也属此类；`scan-manifest` 的 `FILE_READ_FAILED`、`MANIFEST_INVALID`、`MANIFEST_NO_BASE_URL`、`INVALID_BASE_URL`、`INVALID_OPTIONS` 亦同；`check-catalog` 的 `DIRECTORY_NOT_FOUND`、`NOT_A_DIRECTORY`、`DIRECTORY_READ_FAILED`、`CATALOG_EMPTY`、`FILE_READ_FAILED`、`OUTPUT_WRITE_FAILED`、`BASELINE_READ_FAILED`、`BASELINE_INVALID` 亦同；`--fail-on-new` 不带 `--baseline` 为用法错误退出码 2）；`--format json|sarif` 时输出 `{ "error": { "code", "message" } }` |
 
-> 对于 `scan`，**只有初始未支付请求失败**（连接失败/超时）会以退出码 2 结束；如果支付回放请求失败，会体现在报告里（`paidProbe.fetchError`，`X402-016/017` fail），退出码为 1。对于 `chain-check`，网络错误/超时以退出码 2 结束；RPC 可达但 HTTP 非 200、非法 JSON 或 JSON-RPC error 属于报告内的 `CHAIN-001` fail（退出码 1）。多 RPC（重复 `--rpc`）时，**主 RPC**（第一个 `--rpc`）的传输/操作错误仍为退出码 2；**次级 RPC** 的网络错误/超时/JSON-RPC error 只记录在 `crossCheck.rpcs[].error` 并使 `CHAIN-010` fail → 退出码 1，不会中止检查；任一 `--rpc` URL 非法则退出码 2（`INVALID_RPC_URL`）。`CHAIN-009` 读取 EIP-1967 实现槽遇到 RPC/HTTP 错误为 warn（不阻断，退出码 0），而槽值畸形或实现地址无代码为 fail（退出码 1）；`CHAIN-008` 的 RPC 错误/畸形结果/空 `0x` 均为 fail（退出码 1）。对于 `scan-manifest`，CLI/文件/manifest/参数错误退出码 2；单个端点的网络失败/超时只使该端点成为 `error`，其余端点继续扫描，整批 verdict 为 `fail`、退出码 1。
+> 对于 `scan`，**只有初始未支付请求失败**（连接失败/超时）会以退出码 2 结束；如果支付回放请求失败，会体现在报告里（`paidProbe.fetchError`，`X402-016/017` fail），退出码为 1。对于 `chain-check`，网络错误/超时以退出码 2 结束；RPC 可达但 HTTP 非 200、非法 JSON 或 JSON-RPC error 属于报告内的 `CHAIN-001` fail（退出码 1）。多 RPC（重复 `--rpc`）时，**主 RPC**（第一个 `--rpc`）的传输/操作错误仍为退出码 2；**次级 RPC** 的网络错误/超时/JSON-RPC error 只记录在 `crossCheck.rpcs[].error` 并使 `CHAIN-010` fail → 退出码 1，不会中止检查；任一 `--rpc` URL 非法则退出码 2（`INVALID_RPC_URL`）。`CHAIN-009` 读取 EIP-1967 实现槽遇到 RPC/HTTP 错误为 warn（不阻断，退出码 0），而槽值畸形或实现地址无代码为 fail（退出码 1）；`CHAIN-008` 的 RPC 错误/畸形结果/空 `0x` 均为 fail（退出码 1）。对于 `scan-manifest`，CLI/文件/manifest/参数错误退出码 2；单个端点的网络失败/超时只使该端点成为 `error`，其余端点继续扫描，整批 verdict 为 `fail`、退出码 1。对于 `check-catalog`：不带 `--baseline` 或带 `--baseline` 但**不带** `--fail-on-new` 时使用全量语义（`verdict=fail` 或 `--fail-on-warn` 且存在任一 warning → 1）；带 `--baseline --fail-on-new` 时只看 `comparison.newErrors`（以及 `--fail-on-warn` 时的 `comparison.newWarnings`），旧 issue 不阻断，且报告中的 `summary.verdict` 不改写。
 
 ---
 
@@ -1178,6 +1319,7 @@ steps:
 - SARIF `defaultConfiguration.level`：仅 warn 的 `X402-018..021` 为 `"warning"`（`X402-020/021` 的 rule `properties.when` 为 `paid-probe`），其余规则与 `X402-NET` 为 `"error"`；warn 结果映射为 `level: "warning"`，clean paid scan 不产生任何 SARIF result。
 - CLI 子进程真实扫描本地 mock、`--generate-payment`、`--payment`、`--fail-on-warn`、退出码与 JSON 错误；Action 脚本本地执行。
 - `check-manifest` 与官方 schema 核心规则一致（基于 commit `893a2750` 的只读核对）；`check-catalog` 复用同一校验并新增目录级检查（`tests/check-catalog.test.ts`，34 tests）：临时目录 fixture 覆盖通过/失败/警告混合、`service.yaml` 与 `*.service.yaml` 发现与无关 YAML 忽略、`.git`/`node_modules` 跳过、相对路径排序与重复运行稳定性、重复 `name`（含无效 manifest 中可读出的 name、多个重复名排序）、目录名与 `name` 不一致的启发式 warning、根目录 `service.yaml` 不误报、无效 YAML/JSON/空文件（`MF-PARSE`）、非映射根与条件规则、缺失目录/非目录/空目录/无 manifest 的 `DIRECTORY_NOT_FOUND`/`NOT_A_DIRECTORY`/`CATALOG_EMPTY`、human 截断与范围说明、JSON 结构与确定性、SARIF 2.1.0（`$schema`/`version`/规则元数据/`level` 映射/相对 `artifactLocation.uri`/`startLine: 1`/`ruleIndex`/`partialFingerprints`/`CATALOG-DUPLICATE-NAME` 与 `CATALOG-NAME-PATH-MISMATCH`/manifest warning 映射/空结果）、`--out`（json/human/sarif 与 `OUTPUT_WRITE_FAILED`）、`--fail-on-warn`、CLI 退出码 0/1/2 与 help。
+- `check-catalog` 基线对比 / 回归检测（`--baseline` / `--fail-on-new`，`tests/catalog-baseline.test.ts`，29 tests，全部离线）：固定 key（相对路径 + code + JSONPath；目录 finding 用 code + name + 排序后 files；忽略 message 与行号）、多重集合分类（重复 key 计数、新增/修复/未变化拆分）、基线生成（`--format json --out`）与同目录重跑无 new/fixed、修改 fixture 产生新增 error / 新增 catalog warning / 修复 error 的 JSON `comparison` 与 human「基线对比」明细、JSON 无时间戳可重复、`--fail-on-new` 退出码（旧 error+旧 warning 仍 0，含 `--fail-on-warn`；新 warning 无 `--fail-on-warn` 为 0、配合 `--fail-on-warn` 为 1；新 error 为 1；新 duplicate name 计入 newErrors 为 1）、`BASELINE_READ_FAILED`（缺失/目录/空路径）与 `BASELINE_INVALID`（非法 JSON、缺失/错误 `reportVersion`/`files`/`catalogFindings`/`summary`、坏字段）exit 2 结构化错误、`--fail-on-new` 无 `--baseline` 用法错误、SARIF `baselineState`（new/unchanged/fixed 不输出、`runs[0].properties["x402Doctor/baseline"]`、fingerprint 不变、多重集合顺序）、human 明细 20 条截断、`--out` 三格式、help 文本与向后兼容（无基线时无 `baseline`/`comparison` 字段）。
 - `facilitator` 命令：7 条 FAC 规则的全部 pass/warn/fail 分支、URL 归一化、超时、截断、非 200、非 JSON、网络错误与 CLI 退出码，使用本地 `127.0.0.1` 服务器与注入 fetch 覆盖。
 - `chain-check` 命令：零依赖 ABI 解码（动态 string、bytes32 string、bytes32、uint256 及畸形数据）、`CHAIN-001`..`CHAIN-007` 全部 pass/warn/fail 分支、`CHAIN-008`（有代码 pass / `0x` fail / RPC error / HTTP error / 畸形结果 fail / 大字节码仅摘要）与 `CHAIN-009`（零槽 pass 非代理 / 非零槽实现有代码 pass 并报告 implementation / 实现无代码 fail / 实现 `eth_getCode` 失败 fail / 槽读取 RPC 失败 warn / 畸形槽值 fail / 大写 hex 归一化）、EIP-1967 槽常量与本地 Keccak-256 一致性、JSON-RPC 2.0 信封校验、HTTP 非 200 / JSON-RPC error / 非法 JSON / 截断 / 超时 / 网络错误、请求形状断言（仅 `eth_chainId` + `eth_call` + `eth_getCode` + `eth_getStorageAt`，无凭证头，`redirect: "manual"`）、报告格式化（含 `onChain.proxy`、`assetHasCode`、`assetCodeHash` 与 `rpc.contractCalls`），以及本地 `127.0.0.1` mock JSON-RPC 服务器上的 CLI 退出码 0/1/2 与 help（`tests/chain-check.test.ts`，64 tests）。mock 数据明确由测试构造，不是链上事实。
 - 多 RPC 交叉验证（`tests/chain-cross-check.test.ts`，27 tests，全部离线）：重复 `--rpc` 解析（含 `--rpc=<url>`）、一致 RPC → `CHAIN-010` pass 与 `crossCheck`（`rpcCount`、`rpcs[]`、`comparedFields`、`discrepancies`、`verdict`）、chainId / name / domainSeparator / assetCodeHash / 代理标志与实现地址 / version / decimals / symbol 不一致 → fail + `discrepancies`、version revert 跳过 version 比较、次级 RPC 网络错误/JSON-RPC error → `failedRpcs` + CHAIN-010 fail（退出码 1）、主 RPC 传输错误 → `FETCH_FAILED`（退出码 2，不查次级 RPC）、三个 RPC 顺序执行、单 `--rpc` 与默认 RPC 不触发交叉验证（`CHAIN-010` notEvaluated、`crossCheck: null`）、非法次级 URL → `INVALID_RPC_URL`（退出码 2）、human 交叉验证段与 JSON `crossCheck`、Keccak 代码哈希不泄露完整字节码、`evaluateCrossCheck` 纯函数与本地 mock JSON-RPC 服务器上的 CLI 子进程测试。
@@ -1205,7 +1347,8 @@ steps:
 - `X402-018`..`X402-021` 是**本地启发式头部卫生建议**，不是 x402 官方规范条款，也未经真实浏览器/跨域环境验证；`X402-018/019` 仅基于首次 402 响应的三个响应头，`X402-020/021` 仅基于付费回放响应（2xx 且未检测到凭证回显）的三个响应头，只 warn 不 fail。它们不覆盖 CDN/反向代理实际缓存行为、`Vary` 头、多值响应头合并的所有边界，也不验证浏览器实际能否读取 `PAYMENT-REQUIRED` / `PAYMENT-RESPONSE` / `X-PAYMENT-RESPONSE`；只能观察客户端可见的响应头，无法判断真实缓存命中或上游/代理改写。`X402-020/021` 的语义（与 `X402-018/019` 相同的 `Cache-Control` 判定、`*` 不视为满足、v1 只认 `X-PAYMENT-RESPONSE`、检测到凭证回显时不评估）是本项目的设计选择，已文档化并由离线/mock 测试固定；2xx 非 200 时 `X402-020/021` 仍会评估而 `X402-017` fail。
 - `scan-manifest` 默认会对 manifest 中所有可解析端点发出**真实未支付 HTTP 请求**（显式运行才联网）：不携带任何支付凭证，不调用 facilitator `/verify` `/settle`，不签名/广播交易，不证明结算；`example_request.headers` 与 `example_request.body` 被有意忽略（避免发送可能含敏感值的头/体），`redirect: "manual"` 且 body 读取上限 128 KiB。端点级错误只影响该端点结果与整批 verdict，不会中止其他端点。`--format sarif` 的 `X402-NET` 是操作错误映射，不是协议规则。`--base-url` 仅用于覆盖目标主机（本地 mock/预发）。
 - `check-catalog` 的目录级 `CATALOG-DUPLICATE-NAME`（error）与 `CATALOG-NAME-PATH-MISMATCH`（warning）是**本项目目录约定/启发式**，不是 Kite 官方 schema 或 x402 规范要求；官方 schema 未声明 name 唯一性或目录命名（`services/<name>/service.yaml` 是官方仓库目录约定）。`check-catalog` 仅做静态 manifest 校验，不验证服务是否真实部署、可支付或已注册，也不发起任何网络请求；它只识别 `service.yaml` / `*.service.yaml`，其它 YAML 文件会被忽略；会递归读取目标目录的所有子目录（只跳过 `.git` 与 `node_modules`），任一子目录或发现的 manifest 不可读都会以退出码 2 失败。SARIF 的 `region.startLine` 固定为 1（校验结果只有 JSONPath，无源码行号）。
-- `check-catalog` 没有在 GitHub 托管 runner 上运行过官方目录（官方目录 manifest 未提交到本仓库）；README §6.7.1 的 demo 输出来自本地虚构 `/tmp/x402-catalog-demo`，官方目录结果来自 2026-12-23 的一次只读本地执行（`docs/VERIFICATION.md` §2.9）。
+- `check-catalog` 没有在 GitHub 托管 runner 上运行过官方目录（官方目录 manifest 未提交到本仓库）；README §6.7.1 的 demo 输出来自本地虚构 `/tmp/x402-catalog-demo` 与 `/tmp/x402-catalog-baseline-demo`，官方目录结果来自 2026-12-23 的一次只读本地执行（`docs/VERIFICATION.md` §2.9）。
+- `check-catalog --baseline` 的对比是**本项目设计**（稳定 key + 多重集合计数），不是 x402/Kite 官方规范：只读取本地基线 JSON 文件，不验证基线报告是否来自可信运行、也不验证基线目录是否与当前目录相同（key 使用相对路径；对另一目录或重命名/移动文件后的报告比较会把移动视为 new + fixed）；同一个 key 的多次出现只按次数匹配，不比较 message/行号/修复时间；`--fail-on-new` 只看本次相对基线的 `newErrors`（及 `--fail-on-warn` 时的 `newWarnings`），不阻止旧问题继续存在（这是 CI 增量门禁的设计选择，不是安全修复证明）；基线文件为项目生成的 JSON，若手工编辑/伪造基线可绕过门禁，应像其他 CI 配置一样保护；基线路径按命令行原文写入 JSON `baseline.file` 与 SARIF `runs[0].properties["x402Doctor/baseline"].file`，不写时间戳；SARIF 不为 fixed 项生成 result（记录在 run properties 中）。
 - 自动化测试中 `scan-manifest` 通过本地 `127.0.0.1` fixture 服务器（配 `--base-url` / `baseUrlOverride`）或注入 `fetchImpl` 运行，不访问外部网络；文档中 §6.12/§6.13 的演示输出来自本地 mock 真实运行。
 - v1 mock 卖方演示与测试同样只访问本地 `127.0.0.1` mock；§6.3.1 的输出来自本地 `bun src/cli.ts mock` 的真实运行，但结算仍是本地模拟。
 - v1 短网络别名是本地可配置假设，不是官方确认；详见第 3 节与 `docs/VERIFICATION.md`。
@@ -1234,13 +1377,13 @@ bun test
 ```text
 bun test v1.4.5 (a7733435c)
 
- 447 pass
+ 476 pass
  0 fail
- 3119 expect() calls
-Ran 447 tests across 18 files. [4.99s]
+ 3423 expect() calls
+Ran 476 tests across 19 files. [7.14s]
 ```
 
-（2026-12-24 新增 `tests/chain-cross-check.test.ts` 27 tests，并同步更新 `tests/chain-check.test.ts` 中单 RPC 的 `notEvaluated`/`onChain.assetCodeHash` 期望；此前基线为 420 pass / 17 files。）
+（2026-12-25 新增 `tests/catalog-baseline.test.ts` 29 tests（`check-catalog --baseline` / `--fail-on-new` 基线对比与回归检测），现有 476 pass / 19 files；此前基线为 447 pass / 18 files。2026-12-24 新增 `tests/chain-cross-check.test.ts` 27 tests，并同步更新 `tests/chain-check.test.ts` 中单 RPC 的 `notEvaluated`/`onChain.assetCodeHash` 期望；再此前基线为 420 pass / 17 files。）
 
 测试文件与覆盖面：
 
@@ -1264,6 +1407,7 @@ Ran 447 tests across 18 files. [4.99s]
 | `tests/chain-cross-check.test.ts` | 多 RPC 交叉验证 `CHAIN-010`：两个一致 RPC pass 与 `crossCheck` 结构/`rpcs[]` 摘要；chainId / name / domainSeparator（含大小写不敏感）/ assetCodeHash（完整字节码不进入报告）/ proxy.isEip1967Proxy / proxy.implementation / version / decimals / symbol 各类不一致的 `discrepancies`；version revert 跳过比较；次级 RPC 传输错误（不入 CLI 级错误）、JSON-RPC error、HTTP 失败 → `failedRpcs` + CHAIN-010 fail；主 RPC 传输错误仍抛 `FETCH_FAILED` 且不查询次级；三个 RPC 顺序执行；单 `rpcUrls` 与默认 RPC 不触发交叉验证；非法次级 URL / 空 `rpcUrls`；`evaluateCrossCheck` 纯函数；human/JSON 输出；本地 `127.0.0.1` mock JSON-RPC 服务器上的重复 `--rpc`、`--rpc=<url>`、退出码 0/1/2 与 help（27 tests） |
 | `tests/scan-manifest.test.ts` | URL 构建/占位符跳过、类型化 manifest 解析、并发与顺序、混合汇总/退出码、超时隔离、无支付头、`--base-url`/`--config`/`--include-reports`/`--fail-on-warn`、human/JSON/SARIF 2.1.0 结构与 `scan --format sarif`（46 tests） |
 | `tests/check-catalog.test.ts` | 目录发现（`service.yaml`/`*.service.yaml`、跳过 `.git`/`node_modules`）、稳定排序、通过/失败/警告混合、重复 `name`、`name` 与目录名不一致启发式 warning、畸形 YAML/JSON/空文件、缺失/非目录/空目录错误、human/JSON 报告、`--out`、`--fail-on-warn`、SARIF 2.1.0（`MF-*` 与 `CATALOG-*` 规则、level 映射、相对 URI、fingerprints）、CLI 退出码 0/1/2 与 help（34 tests） |
+| `tests/catalog-baseline.test.ts` | `check-catalog` 基线对比 / 回归检测：稳定 key（消息/行号/文件顺序无关）、多重集合计数（重复 key 拆分 new/unchanged/fixed）、空基线、基线校验（`BASELINE_READ_FAILED`/`BASELINE_INVALID` 各类结构错误）、`BASELINE_REQUIRED`、`--out` 生成基线后同目录重跑（无 new/fixed、JSON 确定性无时间戳）、修改 fixture 的新增 error/新 warning/已修复 error 分类、catalog duplicate/mismatch 归一化、human「基线对比」段与 20 条明细截断、SARIF `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 不输出为 result、fingerprints 不变、多重集合顺序）、`--fail-on-new` 退出码语义（旧 error+旧 warning 仍 0；新 warning 无/有 `--fail-on-warn` 为 0/1；新 error 为 1；新 catalog duplicate 计入 newErrors；无 `--fail-on-new` 沿用全量语义）、`--fail-on-new` 无 `--baseline` 用法错误、`--baseline` 缺值/空值、`--out` 联用、help 与向后兼容（29 tests） |
 
 测试全部只访问 `127.0.0.1` 的临时端口或使用注入的离线 fetch；不依赖外网、真实资金或任何凭证。真实 facilitator、官方模板与真实 Kite RPC 的只读核验是手动执行的可选步骤（见 §6.10、§6.11 与 `docs/VERIFICATION.md`），`scan-manifest` 的测试只连接本地 fixture 或注入 fetch；均不在 `bun test` 中访问外网。
 
@@ -1280,6 +1424,7 @@ Ran 447 tests across 18 files. [4.99s]
 - **~~付费成功响应（200）头部卫生规则~~（2026-12-22 完成）**：新增 warn-only 的 `X402-020`（付费成功 2xx 响应 `Cache-Control`，复用 `X402-018` 的 `assessCacheControl()`）与 `X402-021`（带 ACAO 时 `Access-Control-Expose-Headers` 显式暴露 v2 `PAYMENT-RESPONSE` / v1 `X-PAYMENT-RESPONSE`，裸 `*` 不视为满足）；仅在支付回放 2xx 且未检测到凭证回显时评估，否则列入 `notEvaluated` 并附原因；`PaidProbeObservation`/报告 `paidProbe.responseHeaders` 仅携带三个非敏感头；mock clean/leaky/v1 付费 200 补合规头，sloppy 付费 200 保持差头以演示 warn；离线新增 26 个测试（`tests/paid-response-hygiene.test.ts`），规则总数 21。后续可扩展：`Vary`/`Pragma`、`private`/`no-cache` 更细粒度、真实浏览器跨域读取验证。
 - **~~更完整的 v1 mock 流程~~（2026-12-20 完成）**：本地 mock 新增 v1 卖方 `/v1/weather-v1`（402 JSON body challenge + `X-Payment` + `X-PAYMENT-RESPONSE`），`verifyExactEvmPaymentV1` 复用现有验签/时间窗/重放校验；`scan` 支持 v1 支付回放（读取 `X-PAYMENT-RESPONSE`，短网络名归一化为 CAIP-2）；离线测试 26 个（`tests/v1-mock-flow.test.ts`）。仍未与真实 v1 facilitator/卖方互操作，也未做链上结算。后续可扩展：可配置卖方 profile（可注入错误/延迟/自定义上游）、v1 sloppy/leaky 演示变体。
 - **~~目录级 manifest 批量校验 `check-catalog`~~（2026-12-23 完成）**：递归发现 `service.yaml` / `*.service.yaml`、逐文件复用 `check-manifest` 规则、目录级 `CATALOG-DUPLICATE-NAME`（error）与 `CATALOG-NAME-PATH-MISMATCH`（启发式 warning）、human/JSON/SARIF 2.1.0 输出、`--out` 与 `--fail-on-warn`；CI 增加 `check-catalog examples` 步骤；离线测试 34 个（`tests/check-catalog.test.ts`）；2026-12-23 对官方 `kite-x402-services` 目录只读核验 1 pass / 0 error / 0 warning（`docs/VERIFICATION.md` §2.9）。后续可扩展：可选检查（如 endpoint 重复/定价合理性）、GitHub code scanning 上传示例、SARIF 行号映射到 YAML 键位置。
+- **~~`check-catalog` 基线对比 / 回归检测（`--baseline <file>` / `--fail-on-new`）~~（2026-12-25 完成）**：读取上一次 `check-catalog --format json` 报告并按稳定 key（相对路径 + code + JSONPath；目录 finding 用 code + name + 排序 files；不含行号/message）做多重集合对比，输出 `new`/`fixed`/`unchanged`；JSON 追加 `baseline{file,summary}` 与 `comparison{new,fixed,unchangedCount,newErrors,newWarnings,resolvedErrors,resolvedWarnings}`，human 追加「基线对比」段，SARIF 为每条 result 加 `baselineState: "new"|"unchanged"` 并把 fixed 项记录在 `runs[0].properties["x402Doctor/baseline"]`（不输出 fixed result）；`--fail-on-new` 只让新增 error（以及配合 `--fail-on-warn` 的新增 warning）阻断，旧问题不阻断；基线缺失/非法 JSON/结构不符为 `BASELINE_READ_FAILED`/`BASELINE_INVALID`（exit 2），`--fail-on-new` 无 `--baseline` 为用法错误（exit 2）；离线新增 29 个测试（`tests/catalog-baseline.test.ts`），全部基于本地临时目录 fixture（`docs/VERIFICATION.md` §2.11）。后续可扩展：多基线/合并基线、按规则/路径忽略列表、基线内容哈希校验、CI artifact 缓存基线与 PR 注释、SARIF 精确行号。
 - **性能与分发**：可选的 `bun build --compile` 单文件二进制发布流程；Docker 镜像（无外网依赖）。
 - **密码学模块外部审计**（或可选切换到官方/审计库的 signer 适配器）。
 - **CI 联网可选任务**：在明确同意联网的 workflow 中定时运行 `facilitator` / `chain-check` 只读检查并归档报告（当前 `bun test` 保持离线）。

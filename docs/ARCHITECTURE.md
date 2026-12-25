@@ -24,11 +24,11 @@
 | `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult`（本地 Keccak-256 计算完整字节码 `assetCodeHash`，不把完整字节码写入报告）/ `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、内部 `runSingleRpcCheck`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）、`checkChain`（单 RPC 或 `rpcUrls` 多 RPC：顺序执行各 RPC、组装 `crossCheck{rpcCount, rpcs[], comparedFields, discrepancies[], verdict}`、纯函数 `evaluateCrossCheck` 与 `CHAIN-010`）与人类/JSON 报告格式化（多 RPC 时 human 输出新增「交叉验证」段）；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
-| `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
-| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 与 `CATALOG-NAME-PATH-MISMATCH` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`。 |
+| `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、基线对比（`loadBaselineReport` 校验 JSON 报告 → `BASELINE_READ_FAILED`/`BASELINE_INVALID`；`manifestIssueKey`/`catalogFindingKey` 稳定 key；`collectCatalogIssues`；`compareCatalogIssues` 多重集合分类；`computeCatalogComparison`；`catalogIssueBaselineStates` 供 SARIF 使用）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
+| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 与 `CATALOG-NAME-PATH-MISMATCH` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`、`check-catalog --baseline` 时的 `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 项不输出为 result）。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` 复用；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）、`--out` 文件输出与退出码/JSON 错误输出。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）、`--out` 文件输出、`check-catalog --baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -158,14 +158,20 @@ scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, 
 - `--include-reports` 才嵌入每个端点的完整 `ScanReport`；默认只嵌 `findings[]` 与 `scanSummary`。
 - `--base-url` 是显式覆盖（本地 mock / 预发），报告 `target.base_url_source = "override"`。
 
-### 3.6 `checkCatalog` 数据流（目录级 manifest 校验，纯本地）
+### 3.6 `checkCatalog` 数据流（目录级 manifest 校验 + 可选基线对比，纯本地）
 
 ```
-checkCatalog({ directory, failOnWarn })
+checkCatalog({ directory, failOnWarn, baseline?, failOnNew? })
+  ├─ failOnNew && baseline === undefined → BASELINE_REQUIRED（CLI 已先按用法错误 exit 2）
   ├─ assertCatalogDirectory(directory)
   │     ├─ statSync ENOENT/ENOTDIR → DIRECTORY_NOT_FOUND（exit 2）
   │     ├─ 非目录 → NOT_A_DIRECTORY（exit 2）
   │     └─ 其他访问错误 → DIRECTORY_READ_FAILED（exit 2）
+  ├─ loadBaselineReport(baseline)（仅当给出 --baseline）
+  │     ├─ 路径为空/文件缺失/不可读（含目录）→ BASELINE_READ_FAILED（exit 2）
+  │     ├─ JSON.parse 失败 → BASELINE_INVALID（exit 2）
+  │     └─ 结构校验失败（reportVersion !== 1、files/catalogFindings 非数组、summary 缺计数字段
+  │          或 verdict、files[]/issues[]/catalogFindings[] 字段类型错误）→ BASELINE_INVALID（exit 2）
   ├─ discoverManifestFiles(directory)
   │     ├─ readdirSync({withFileTypes}) 递归；跳过 .git 与 node_modules；不跟随符号链接目录
   │     ├─ 仅收集文件名 service.yaml 或 *.service.yaml（大小写不敏感）
@@ -181,12 +187,23 @@ checkCatalog({ directory, failOnWarn })
   │          相对路径有父目录且父目录最后一段 ≠ name → 一条；按文件顺序输出
   ├─ summary：filesTotal/filesPass/filesFail/errors/warnings/catalogFindings/catalogErrors/catalogWarnings
   │     verdict = fail 当且仅当 filesFail > 0 || catalogErrors > 0，否则 pass
-  └─ CatalogReport（无时间戳/随机数；scope = {staticManifestChecksOnly:true, networkRequestsSent:false, onChainSettlementVerified:false}）
+  ├─ CatalogReport（无时间戳/随机数；scope = {staticManifestChecksOnly:true, networkRequestsSent:false, onChainSettlementVerified:false}）
+  │     options = 无基线 {failOnWarn}；有基线 {failOnWarn, failOnNew}
+  └─ 若有基线：
+        ├─ collectCatalogIssues(current) / collectCatalogIssues(baseline)
+        │     ├─ manifest：kind manifest-error/manifest-warning，key = manifest:<severity>:JSON[file, code, path]
+        │     ├─ catalog：kind catalog-error/catalog-warning，files 排序，key = catalog:<severity>:JSON[code, name, files]
+        │     └─ 规范顺序：files（相对路径排序）→ 每文件 errors 后 warnings → catalogFindings
+        ├─ compareCatalogIssues：按 key 多重集合计数；本次按规范顺序消费基线计数，
+        │     前 min(本次, 基线) 次 → unchanged；剩余本次 → new；剩余基线（按基线顺序）→ fixed
+        └─ report.baseline = { file, summary: {...基线 summary} }；report.comparison =
+              { new[], fixed[], unchangedCount, newErrors, newWarnings, resolvedErrors, resolvedWarnings }
 ```
 
-- CLI 退出码：`verdict === 'fail'` → 1；否则 `--fail-on-warn && (summary.warnings + summary.catalogWarnings) > 0` → 1；否则 0。CLI 级错误（用法/目录/空目录/文件读取/`--out` 写入失败）→ 2。
+- CLI 退出码：无 `--baseline` 或无 `--fail-on-new`：`verdict === 'fail'` → 1；否则 `--fail-on-warn && (summary.warnings + summary.catalogWarnings) > 0` → 1；否则 0。带 `--baseline --fail-on-new`：`comparison.newErrors > 0` → 1；否则 `--fail-on-warn && comparison.newWarnings > 0` → 1；否则 0（旧 issue 不阻断，报告 `summary.verdict` 不改写）。CLI 级错误（用法/`--fail-on-new` 无 `--baseline`/目录/空目录/文件读取/基线读取或校验/`--out` 写入失败）→ 2。
 - `--format human|json|sarif`；`--out <file>` 将报告写入文件（stdout 为空），写入失败为 `OUTPUT_WRITE_FAILED`（exit 2，`--format json|sarif` 时结构化错误写到 stdout）。
 - 目录级 findings 不是 X402 协议规则，不改变 `X402-001..021` 规则编号与 `rules` 目录；manifest 级错误沿用 `MF-*` 码。
+- 基线对比是本项目设计（非官方规范）：key 不含 message/源码行号；`baseline.file` 原样记录 CLI 参数；比较不含时间戳，重复运行逐字节一致；不校验基线是否来自同一目录或可信运行。`BASELINE_*` 错误码不属于 `MF-*`/`CATALOG-*`/`X402-*`，不进入报告/SARIF 规则目录。
 - 递归会读取目标目录下的所有子目录（跳过 `.git` 与 `node_modules`）；任一子目录不可读或任一发现的 manifest 不可读都会使整个命令以 exit 2 失败，而不是静默跳过。
 
 ### 3.7 SARIF 2.1.0 映射
@@ -203,15 +220,20 @@ buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(repo
   │     ├─ scan 位置：artifactLocation.uri = target URL
   │     ├─ check-catalog：每条 manifest error/warning 一个 result（startLine 1，uri = 相对 manifest 路径），
   │     │    重复 name 一条 result（指向首个文件，properties.files 列出全部），目录名不一致一条 warning result
+  │     ├─ check-catalog --baseline：每条 result 加 baselineState（"new"|"unchanged"，按 collectCatalogIssues
+  │     │    规范顺序消费 comparison.new 计数：前 total-new 次 unchanged，其余 new）；fixed 不生成 result
   │     ├─ properties：端点 index/method/path/url、httpStatus、title、status、evidence（catalog 为 file/code/path/name/files）
   │     └─ partialFingerprints["x402Doctor/v1"] = keccak256(stableStringify(...)).slice(0,34)
   ├─ endpoint.status === "error" → X402-NET result（level error，properties.error）
-  └─ 有结果时 artifacts 列出对应 artifact URI（去重、按出现顺序）
+  ├─ 有结果时 artifacts 列出对应 artifact URI（去重、按出现顺序）
+  └─ check-catalog --baseline 时 runs[0].properties["x402Doctor/baseline"] = {file, newCount, fixedCount,
+        unchangedCount, newErrors, newWarnings, resolvedErrors, resolvedWarnings, fixed[]}
 ```
 
 - `X402-NET` 不属于 21 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。`X402-018..021` 的 warn 结果映射为 `level: "warning"`，其 `defaultConfiguration.level` 也为 `"warning"`。
 - `check-catalog` 的 `MF-*` 规则元数据在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中维护（`MF-PARSE`/`MF-TYPE`/`MF-REQUIRED`/`MF-VALUE`/`MF-CONDITIONAL`/`MF-UNKNOWN-KEY`，默认级别均为 error）；`CATALOG-DUPLICATE-NAME` 默认级别 error，`CATALOG-NAME-PATH-MISMATCH` 默认级别 warning（`properties.heuristic: true`）。manifest 校验结果只带 JSONPath（无源码行号），因此 `region.startLine` 固定为 1，`properties.path` 给出 JSONPath。
-- 输出不含 pass；相同报告重复生成结果逐字节一致（fingerprint 稳定）。
+- SARIF 2.1.0 没有 `fixed` result 状态：`check-catalog --baseline` 的 fixed 项不输出为 result，只记录在 `runs[0].properties["x402Doctor/baseline"]` 的计数与 `fixed[]` 明细中；`baselineState` 不影响 `partialFingerprints`/`locations`/`artifacts`/`ruleIndex`，`driver.rules` 仅含当前结果中的规则。
+- 输出不含 pass；相同报告重复生成结果逐字节一致（fingerprint 稳定；基线模式亦无时间戳）。
 
 ## 4. 支付构造与验签
 
@@ -325,6 +347,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 14. **v1 卖方不泄漏凭证**：`/v1/weather-v1` 发往 mock 上游的请求只带 `accept` 与服务端注入的 `x-mock-upstream-auth`，不转发 `X-Payment`；`/__mock/observations` 只记录头名与布尔值（`credentialHeaderNames`），不记录凭证值。v1 被拒/重放的 402 body 只含 `error`/`reason` 与公开 challenge 字段。
 15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018..021` 以及启发式的 `CATALOG-NAME-PATH-MISMATCH` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则、`X402-NET`、`MF-*` 与 `CATALOG-DUPLICATE-NAME` 为 `"error"`。
 16. **目录校验与协议规则隔离**：`check-catalog` 的目录级 findings（`CATALOG-DUPLICATE-NAME`、`CATALOG-NAME-PATH-MISMATCH`）与 manifest 校验码（`MF-*`）不占用 `X402-*` 编号，也不出现在 `rules` 目录；manifest 校验完全复用 `src/manifest.ts`，目录级逻辑只在 `src/check-catalog.ts` 中追加。相对路径统一 forward slash 并稳定排序，报告不含绝对路径（SARIF 的 `artifactLocation.uri` 为目录相对路径）。
+17. **基线对比只读且可复现**：`check-catalog --baseline <file>` 仅读取用户指定的本地 JSON 报告（不联网、不写基线、不修改当前目录），结构不符/不可读以 `BASELINE_READ_FAILED`/`BASELINE_INVALID` exit 2 拒绝；比较基于稳定 key（不含 message/行号）与多重集合计数，`baseline.file` 原样记录输入路径，不写时间戳；`--fail-on-new` 只影响退出码，不改写 `summary.verdict` 或报告问题列表；SARIF 的 fixed 项只记录在 `runs[0].properties["x402Doctor/baseline"]`，不伪造 fixed result。
 
 ## 7. 扩展规则
 
@@ -342,4 +365,4 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 
 `src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增可 fail 的 X402 规则无需修改 SARIF 生成器；若新增“仅 warn”规则，请同步更新 `WARN_ONLY_RULE_IDS` 使其 `defaultConfiguration.level` 为 `"warning"`；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 与 `src/check-catalog.ts` 都复用 `parseManifestFile`，修改 manifest schema 校验（`src/manifest.ts`）时请同步确认类型化字段仍与官方 schema 一致，并在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中为任何新增 `MF-*` 码补充元数据。
 
-`check-catalog` 的目录级检查在 `src/check-catalog.ts` 的 `buildCatalogFindings` 中维护；新增目录级 finding 时请沿用 `CATALOG-*` 码与 `severity: "error"|"warning"` 结构，在 `src/sarif.ts` 的 `CATALOG_SARIF_RULES` 增加对应元数据，并同步更新 `tests/check-catalog.test.ts` 与 README §6.7.1 / §7.2。不要将目录级问题放进 `X402-*` 编号。
+`check-catalog` 的目录级检查在 `src/check-catalog.ts` 的 `buildCatalogFindings` 中维护；新增目录级 finding 时请沿用 `CATALOG-*` 码与 `severity: "error"|"warning"` 结构，在 `src/sarif.ts` 的 `CATALOG_SARIF_RULES` 增加对应元数据，并同步更新 `tests/check-catalog.test.ts` 与 README §6.7.1 / §7.2。不要将目录级问题放进 `X402-*` 编号。基线对比的 key/多重集合/基线校验逻辑位于 `src/check-catalog.ts` 的 `manifestIssueKey`/`catalogFindingKey`/`compareCatalogIssues`/`loadBaselineReport`/`catalogIssueBaselineStates`；修改 key 组成或匹配规则会改变已有基线的 `new`/`fixed` 判定，属于兼容性变更，需同步更新 `tests/catalog-baseline.test.ts` 与 README §6.7.1「基线对比」/ `docs/VERIFICATION.md` §2.11。新增 `BASELINE_*` 错误码时只属于 CLI 运维错误，不加入 SARIF/manifest 规则目录。
