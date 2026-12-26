@@ -264,7 +264,8 @@ export interface PlannedEndpoint {
   target: EndpointUrlResult;
 }
 
-function normalizeBaseUrlOverride(value: string): string {
+/** Validate and normalize a `--base-url` override (http/https, no query/hash, no trailing slash). */
+export function normalizeBaseUrlOverride(value: string): string {
   let parsed: URL;
   try {
     parsed = new URL(value);

@@ -14,6 +14,7 @@
     "check-manifest": "bun src/cli.ts check-manifest",
     "check-catalog": "bun src/cli.ts check-catalog",
     "scan-manifest": "bun src/cli.ts scan-manifest",
+    "verify-manifest": "bun src/cli.ts verify-manifest",
     "chain-check": "bun src/cli.ts chain-check",
     "build": "bun build ./src/cli.ts --target bun --outfile ./dist/x402-doctor.js"
   },

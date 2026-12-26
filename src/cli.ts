@@ -46,6 +46,12 @@ import {
   scanManifest,
 } from './scan-manifest.ts';
 import { scanUrl } from './scanner.ts';
+import {
+  DEFAULT_VERIFY_MANIFEST_TIMEOUT_MS,
+  formatVerifyManifestHumanReport,
+  formatVerifyManifestJsonReport,
+  verifyManifest,
+} from './verify-manifest.ts';
 import { TOOL_NAME, VERSION } from './version.ts';
 
 class CliUsageError extends Error {}
@@ -66,6 +72,7 @@ USAGE
   x402-doctor check-manifest <service.yaml> [--format human|json]
   x402-doctor check-catalog <dir> [options]
   x402-doctor scan-manifest <service.yaml> [options]
+  x402-doctor verify-manifest <service.yaml> [options]
   x402-doctor facilitator [--url <url>] [options]
   x402-doctor chain-check [--network <net>] [--rpc <url>]... [options]
   x402-doctor rules [--format human|json]
@@ -103,6 +110,15 @@ SCAN-MANIFEST OPTIONS (LIVE READ-ONLY UNPAID BATCH — requests every endpoint i
   --include-reports        embed each endpoint's full ScanReport (larger JSON)
   --base-url <url>         override manifest.base_url (http/https, e.g. a local mock seller)
 
+VERIFY-MANIFEST OPTIONS (LIVE READ-ONLY UNPAID — compares manifest with actual 402 challenges)
+  --base-url <url>         override manifest.base_url (http/https, e.g. a local mock seller);
+                           a differing override is reported as LIVE-005 warn
+                           (manifest.base_url itself is then not verified)
+  --format human|json      human report (default) or machine-readable JSON
+  --timeout <ms>           per-endpoint timeout (default ${DEFAULT_VERIFY_MANIFEST_TIMEOUT_MS})
+  --config <file>          JSON config overrides (chains: decimals; v1Aliases)
+  --fail-on-warn           exit 1 when warnings exist (LIVE-002/004/005 warn)
+
 MOCK OPTIONS (LOCAL MOCK ONLY — no on-chain settlement)
   --port <0-65535>         listen port (default 4020; 0 picks a free port)
   --host <hostname>        listen host (default 127.0.0.1)
@@ -136,12 +152,14 @@ EXIT CODES
      when --fail-on-warn is also given), even if unchanged issues remain
   1  at least one failed rule, an invalid manifest (check-manifest), a
      failing catalog (check-catalog: any invalid manifest or duplicate name),
-     new errors/warnings under check-catalog --baseline --fail-on-new, or a
-     scan-manifest endpoint error
-  2  usage, network, file, directory, invalid manifest (scan-manifest),
-     empty catalog (check-catalog), unreadable/invalid baseline report
-     (check-catalog BASELINE_READ_FAILED / BASELINE_INVALID) or offline
-     payment-generation error
+     new errors/warnings under check-catalog --baseline --fail-on-new, a
+     scan-manifest endpoint error, or a verify-manifest LIVE-* fail
+     (including endpoint errors: network failure/timeout, non-402,
+     unparseable challenge)
+  2  usage, network, file, directory, invalid manifest (scan-manifest /
+     verify-manifest), empty catalog (check-catalog), unreadable/invalid
+     baseline report (check-catalog BASELINE_READ_FAILED / BASELINE_INVALID)
+     or offline payment-generation error
 
 SCOPE
   scan/mock/check-manifest/check-catalog/rules are offline and never broadcast
@@ -150,6 +168,10 @@ SCOPE
   scan-manifest performs live read-only UNPAID requests to manifest endpoints
   (never sends payment credentials, calls /verify or /settle, signs or
   broadcasts); it proves nothing about on-chain settlement.
+  verify-manifest performs live read-only UNPAID requests to manifest
+  endpoints and compares the 402 challenge with manifest pay_to / network /
+  price_usd (LIVE-001..LIVE-005, not X402-* protocol rules); it never sends
+  payment credentials and proves nothing about on-chain settlement.
   Explicit facilitator (single GET /supported) and chain-check (read-only
   JSON-RPC eth_chainId/eth_call/eth_getCode/eth_getStorageAt) contact external
   hosts; neither signs, broadcasts, nor mutates chain state, and neither
@@ -215,6 +237,55 @@ Examples:
   x402-doctor scan-manifest examples/service.yaml
   x402-doctor scan-manifest service.yaml --format json --concurrency 2
   x402-doctor scan-manifest service.yaml --format sarif --include-reports
+`;
+
+const VERIFY_MANIFEST_HELP = `x402-doctor verify-manifest <service.yaml> [options]
+
+Validates a Kite service.yaml manifest (same rules as check-manifest), builds
+one URL per endpoint from base_url + path (+ primitive example_request.query),
+sends ONE unpaid HTTP request per scannable endpoint with the manifest method,
+parses the 402 challenge (v2 PAYMENT-REQUIRED header or v1/v2 JSON body) and
+compares it with the manifest. Stable checks (namespace LIVE-*, not X402-*):
+
+  LIVE-001  endpoint answers with HTTP 402 and a parseable x402 challenge.
+            Fails (and the endpoint is recorded as an error) on network
+            failure/timeout, non-402 status or an unparseable challenge.
+  LIVE-002  manifest pay_to equals payTo of every accepts option matching the
+            manifest network (case-insensitive, valid address). Warns when no
+            accepts option matches the manifest network (cannot confirm).
+  LIVE-003  at least one accepts option resolves to the manifest network
+            (v2 CAIP-2; v1 short names via config.v1Aliases).
+  LIVE-004  for every accepts option matching the manifest network, amount
+            (v2 amount / v1 maxAmountRequired) / 10^decimals equals the
+            manifest endpoint price_usd exactly as a decimal (trailing zeros
+            ignored, no floating point). Warns when no option matches.
+  LIVE-005  warn-only hint: --base-url overrides manifest.base_url with a
+            different target, so the declared base_url itself was not
+            requested or verified. Passes without an override or when the
+            override equals manifest.base_url.
+
+No payment credential is generated or sent (no PAYMENT-SIGNATURE / X-Payment);
+no payment is generated; example_request.headers and example_request.body are
+not sent; redirects are not followed; per-endpoint timeout and a 128 KiB body
+cap apply. Endpoints whose path still contains an unresolved placeholder
+({name} / :name) are skipped with a structured reason and no request is sent.
+
+  --base-url <url>         override manifest.base_url (http/https, no query/hash;
+                           e.g. a local mock seller or staging deployment)
+  --format human|json      human report (default) or machine-readable JSON
+  --timeout <ms>           per-endpoint timeout (default ${DEFAULT_VERIFY_MANIFEST_TIMEOUT_MS})
+  --config <file>          JSON config overrides (chains: decimals; v1Aliases)
+  --fail-on-warn           exit 1 when warnings exist (default: only fails exit 1)
+
+Exit codes: 0 no LIVE fail (warnings allowed unless --fail-on-warn); 1 any LIVE
+finding fail (including endpoint errors: network failure/timeout, non-402,
+unparseable challenge); 2 usage / missing file / invalid manifest / no base_url
+/ invalid base_url / invalid config.
+
+Examples:
+  x402-doctor verify-manifest service.yaml
+  x402-doctor verify-manifest service.yaml --format json --timeout 5000
+  x402-doctor verify-manifest service.yaml --base-url http://127.0.0.1:4020
 `;
 
 const CHECK_CATALOG_HELP = `x402-doctor check-catalog <dir> [options]
@@ -624,6 +695,49 @@ async function runScanManifest(args: string[]): Promise<number> {
   }
 }
 
+async function runVerifyManifest(args: string[]): Promise<number> {
+  const parsed = parseArgs(
+    args,
+    ['format', 'timeout', 'config', 'base-url'],
+    ['fail-on-warn', 'help'],
+  );
+  if (parsed.flags.has('help')) {
+    process.stdout.write(VERIFY_MANIFEST_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length !== 1) {
+    throw new CliUsageError('verify-manifest requires exactly one <service.yaml> path');
+  }
+  const format = parseFormat(parsed.values.format);
+  const timeoutMs = parseIntOption(
+    parsed.values.timeout,
+    'timeout',
+    DEFAULT_VERIFY_MANIFEST_TIMEOUT_MS,
+    1,
+    600_000,
+  );
+  try {
+    const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
+    const report = await verifyManifest({
+      file: parsed.positionals[0],
+      timeoutMs,
+      config,
+      baseUrlOverride: parsed.values['base-url'],
+    });
+    if (format === 'json') {
+      process.stdout.write(`${formatVerifyManifestJsonReport(report)}\n`);
+    } else {
+      process.stdout.write(formatVerifyManifestHumanReport(report));
+    }
+    if (report.summary.fail > 0 || report.summary.errors > 0) return 1;
+    if (parsed.flags.has('fail-on-warn') && report.summary.warn > 0) return 1;
+    return 0;
+  } catch (error) {
+    if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
+    throw error;
+  }
+}
+
 function formatManifestHuman(result: ManifestCheckResult): string {
   const lines: string[] = [];
   lines.push(`${TOOL_NAME} v${VERSION} — service.yaml manifest 校验`);
@@ -931,6 +1045,8 @@ export async function main(argv: string[]): Promise<number> {
         return runCheckCatalog(argv.slice(1));
       case 'scan-manifest':
         return await runScanManifest(argv.slice(1));
+      case 'verify-manifest':
+        return await runVerifyManifest(argv.slice(1));
       case 'facilitator':
         return await runFacilitator(argv.slice(1));
       case 'chain-check':
