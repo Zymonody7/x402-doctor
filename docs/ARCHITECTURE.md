@@ -4,7 +4,7 @@
 
 ## 1. 设计目标
 
-1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不访问外部网络；三个显式联网命令 `facilitator`、`chain-check` 与 `scan-manifest` 仅在用户运行时访问外部 HTTP/RPC，且均为只读（`scan-manifest` 仅发送未支付请求）。
+1. **离线可复现**：零运行时依赖，不引入钱包，不签名/不广播交易；自动化测试只访问 localhost mock 或注入离线 fetch。离线命令 `scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不访问外部网络；四个显式联网命令 `facilitator`、`chain-check`、`scan-manifest` 与 `verify-manifest` 仅在用户运行时访问外部 HTTP/RPC，且均为只读（`scan-manifest` 与 `verify-manifest` 仅发送未支付请求，`verify-manifest` 另将 402 challenge 与 manifest 声明比对）。
 2. **检查结果可机读、可断言**：每条规则有稳定 ID（`X402-001`..`X402-021`）、状态（`pass`/`warn`/`fail`）、消息和 `evidence`；报告包含未评估原因。`X402-018/019` 是 402 响应头部卫生的 warn-only 启发式建议，`X402-020/021` 是付费成功（2xx、无凭证回显）响应头部卫生的 warn-only 启发式建议（均非官方规范）。
 3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
 4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
@@ -23,12 +23,13 @@
 | `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
 | `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult`（本地 Keccak-256 计算完整字节码 `assetCodeHash`，不把完整字节码写入报告）/ `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、内部 `runSingleRpcCheck`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）、`checkChain`（单 RPC 或 `rpcUrls` 多 RPC：顺序执行各 RPC、组装 `crossCheck{rpcCount, rpcs[], comparedFields, discrepancies[], verdict}`、纯函数 `evaluateCrossCheck` 与 `CHAIN-010`）与人类/JSON 报告格式化（多 RPC 时 human 输出新增「交叉验证」段）；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
-| `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
+| `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`normalizeBaseUrlOverride`（导出供 `verify-manifest` 复用）、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
+| `src/verify-manifest.ts` | manifest 声明 vs 实际 402 challenge 核验：`LIVE_RULE_DEFINITIONS` 与 `LiveRuleId` 类型（`LIVE-001`..`LIVE-005`，独立于 `X402-*`）、纯函数 `evaluateLiveChecks`（LIVE-001 可解析 402 challenge；LIVE-002 `pay_to`；LIVE-003 `network`；LIVE-004 `price_usd` 与 `amount / 10^decimals` 精确十进制比较；LIVE-005 `--base-url` 覆盖提示）、`liveRequestErrorFinding`、`toLiveObservation`、`normalizeDecimalString`、`verifyManifest`（复用 `parseManifestFile`、`planEndpointTargets`、`mapWithConcurrency` 与 `scanUrl` 未支付路径，组装 `VerifyManifestReport`：`target`/`scope`/`options`/`endpoints`/`skipped`/`summary`/`notEvaluated`）与 human/JSON 报告格式化；不输出 SARIF。 |
 | `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、基线对比（`loadBaselineReport` 校验 JSON 报告 → `BASELINE_READ_FAILED`/`BASELINE_INVALID`；`manifestIssueKey`/`catalogFindingKey` 稳定 key；`collectCatalogIssues`；`compareCatalogIssues` 多重集合分类；`computeCatalogComparison`；`catalogIssueBaselineStates` 供 SARIF 使用）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
 | `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 与 `CATALOG-NAME-PATH-MISMATCH` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`、`check-catalog --baseline` 时的 `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 项不输出为 result）。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
-| `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` 复用；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）、`--out` 文件输出、`check-catalog --baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
+| `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` / `verify-manifest` / `check-catalog` 复用；使用 `Bun.YAML.parse`。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`verify-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF；`verify-manifest` 仅 human/JSON）、`--out` 文件输出、`check-catalog --baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -206,7 +207,49 @@ checkCatalog({ directory, failOnWarn, baseline?, failOnNew? })
 - 基线对比是本项目设计（非官方规范）：key 不含 message/源码行号；`baseline.file` 原样记录 CLI 参数；比较不含时间戳，重复运行逐字节一致；不校验基线是否来自同一目录或可信运行。`BASELINE_*` 错误码不属于 `MF-*`/`CATALOG-*`/`X402-*`，不进入报告/SARIF 规则目录。
 - 递归会读取目标目录下的所有子目录（跳过 `.git` 与 `node_modules`）；任一子目录不可读或任一发现的 manifest 不可读都会使整个命令以 exit 2 失败，而不是静默跳过。
 
-### 3.7 SARIF 2.1.0 映射
+### 3.7 `verifyManifest` 数据流（manifest 声明 vs 实际 402 challenge，仅未支付请求）
+
+```
+verifyManifest({ file, timeoutMs, config, fetchImpl, baseUrlOverride })
+  ├─ validate timeoutMs 1..600000（INVALID_OPTIONS）；normalize baseUrlOverride（INVALID_BASE_URL，复用 scan-manifest.normalizeBaseUrlOverride）
+  ├─ parseManifestFile(file)
+  │     ├─ FILE_READ_FAILED（exit 2）
+  │     ├─ MANIFEST_INVALID（schema errors → exit 2，不发任何请求）
+  │     └─ manifest（无 base_url 且无 override → MANIFEST_NO_BASE_URL，exit 2）
+  ├─ planEndpointTargets(manifest, overrideBaseUrl)   // 复用 scan-manifest：占位符/query/跳过
+  │     └─ 未解析占位符 → skipped（无 findings、无请求、summary.verdict="skipped"）
+  ├─ mapWithConcurrency(plans, 4)（结果按 manifest 下标预分配，顺序稳定）
+  │     ├─ scanUrl({ url, method, timeoutMs, config, fetchImpl })
+  │     │     （不带 paymentHeader/generatePayment；仅 Accept/User-Agent；redirect: manual；128 KiB body 上限；不发送 example_request.headers/body）
+  │     │     ├─ throw FETCH_FAILED / BODY_READ_FAILED → status=error、httpStatus=null、
+  │     │     │     findings=[LIVE-001 fail(REQUEST_FAILED)]、error={code,message}、error 端点其他检查列入 notEvaluated
+  │     │     └─ ScanReport → toLiveObservation()（challengeParseable = decodeErrors 为空 && x402Version 非空 && optionCount > 0；
+  │     │           options[] 取 network/payTo/amount；amount 为 v2 amount / v1 maxAmountRequired）
+  │     ├─ evaluateLiveChecks(context, observation)（纯函数，返回有序 findings）：
+  │     │     ├─ LIVE-001: status!==402 → fail NON_402_STATUS；402 但 !challengeParseable → fail CHALLENGE_UNPARSEABLE；否则 pass
+  │     │     │     └─ 非 pass → 只返回 [LIVE-001]；端点 status=error、error.code=NON_402_STATUS|CHALLENGE_UNPARSEABLE
+  │     │     ├─ matched = options 中 resolveChain(network, version, config) === manifest.network
+  │     │     ├─ LIVE-002: 无 matched → warn NO_NETWORK_MATCH；否则每个 matched 的 payTo 必须为合法地址且 sameAddress(manifest.pay_to)
+  │     │     ├─ LIVE-003: matched 非空 → pass；否则 fail NETWORK_MISMATCH（列出原始/解析网络）
+  │     │     ├─ LIVE-004: 无 matched → warn NO_NETWORK_MATCH；否则每个 matched 的 amount 必须匹配 ^(0|[1-9][0-9]*)$，
+  │     │     │            formatUnits(BigInt(amount), config.chains[manifest.network].decimals) 去尾零后严格等于 price_usd 去尾零
+  │     │     └─ LIVE-005: baseUrlSource==='manifest' 或 override 归一化后等于 manifest.base_url → pass；否则 warn
+  │     │                  （BASE_URL_OVERRIDDEN / MANIFEST_BASE_URL_MISSING；manifestBaseUrlRequested=false）
+  │     └─ endpoint：status = LIVE-001 pass ? "verified" : "error"；challengeVersion = challengeParseable ? x402Version : null；
+  │           summary{pass,warn,fail,total,verdict: pass|warn|fail（skipped 为 "skipped"）}
+  └─ 聚合：summary{endpointsTotal, verified, skipped, errors, pass, warn, fail, verdict = fail>0||errors>0 ? "fail" : "pass"}；
+        skipped[]；notEvaluated[]（error 端点：LIVE-002..005；skipped 端点：LIVE-001..005）；
+        target{manifestFile, name, baseUrl(manifest 声明，draft 可为 null), network, payTo, overrideBaseUrl?}；
+        scope{liveNetworkRequests:true, unpaidRequestsOnly:true, paymentsSent:false, onChainSettlementVerified:false}；
+        options{timeoutMs, concurrency:4}；无时间戳/随机数
+```
+
+- CLI 退出码：`fail > 0 || errors > 0` → 1；否则 `--fail-on-warn && warn > 0` → 1；否则 0。CLI 级错误（文件/校验/无 base_url/坏 base-url/坏配置/选项）→ 2。`--format human|json`，无 SARIF。
+- `verifyManifest` 只比对 `pay_to` / `network` / `amount`（v1 `maxAmountRequired`）与 manifest 声明；不运行 21 条 `X402-*` 规则，`LIVE-*` 不进入 `rules` 目录 / SARIF。`skipped` 端点不贡献 pass/warn/fail，也不单独使 verdict/退出码失败；`notEvaluated` 只是说明，不阻断。
+- 无匹配 manifest 网络的 accepts 选项时 `LIVE-002`/`LIVE-004` 记 `warn`（`NO_NETWORK_MATCH`，「无法确认」），真正失败由 `LIVE-003` fail 报告；有多匹配选项时要求**全部**一致才 pass。
+- `--base-url` 覆盖到与 `manifest.base_url` 不同的目标时 `LIVE-005` 记 `warn`（`--fail-on-warn` 会因此让退出码为 1），明确表示未校验 manifest 声明的 `base_url` 本身。
+
+### 3.8 SARIF 2.1.0 映射
 
 ```
 buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(report)
@@ -337,7 +380,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 4. **回显检测只输出位置**：`echoLocations` 形如 `body` / `header:<name>`；不会输出匹配到的值。
 5. **超时与大小限制**：每个请求独立 `AbortController` 超时（默认 8000 ms）；body 读取默认上限 128 KiB，超限截断并取消流。
 6. **仅 http/https**：其他协议直接拒绝。
-7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不对任何外部域名发请求；`check-catalog` 只读取本地目录与 manifest 文件（不发起任何 HTTP/RPC 请求，报告 `networkRequestsSent: false`）。显式联网只允许三个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向用户给定的 RPC URL（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`，或重复 `--rpc` 给出的多个 URL）发送只读 JSON-RPC `eth_chainId`、`eth_call(latest)`、`eth_getCode(latest)` 与 `eth_getStorageAt(latest)`，不签名、不广播交易、不发送凭证、不查询余额（多 RPC 时按参数顺序依次向每个 URL 发送，每 RPC 最多 9 次请求）；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）。
+7. **默认不联网**：自动化测试全部离线（使用 `127.0.0.1` 临时端口或注入离线 fetch），`scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 不对任何外部域名发请求；`check-catalog` 只读取本地目录与 manifest 文件（不发起任何 HTTP/RPC 请求，报告 `networkRequestsSent: false`）。显式联网只允许四个只读命令：`facilitator` 仅对用户指定（默认 `https://facilitator.pieverse.io/v2`）的 `/supported` 做一次 `GET`，不调用 `/verify` `/settle`；`chain-check` 仅向用户给定的 RPC URL（默认 `https://rpc-testnet.gokite.ai` / `https://rpc.gokite.ai`，或重复 `--rpc` 给出的多个 URL）发送只读 JSON-RPC `eth_chainId`、`eth_call(latest)`、`eth_getCode(latest)` 与 `eth_getStorageAt(latest)`，不签名、不广播交易、不发送凭证、不查询余额（多 RPC 时按参数顺序依次向每个 URL 发送，每 RPC 最多 9 次请求）；`scan-manifest` 仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（`method` 来自 manifest，`redirect: "manual"`，不带支付凭证，不发送 `example_request.headers/body`，`example_request.headers` 可能含敏感值故有意忽略）；`verify-manifest` 同样仅对 manifest 中的端点（或 `--base-url` 覆盖后的主机）各发一次未支付 HTTP 请求（复用 `scanUrl` 路径、固定并发 4），不携带凭证、不发送 `example_request.headers/body`、不调用 `/verify` `/settle`、不访问 facilitator/RPC。
 8. **测试密钥公开**：`TEST_PAYER_PRIVATE_KEY` 从公开字符串派生并写在源码里；不可用于真实资金。
 9. **`--config` 白名单**：拒绝未知键，避免拼写错误静默失效；覆盖值做类型/范围校验。
 10. **联网命令只读且可审计**：`facilitator` 与 `chain-check` 的请求都使用 `redirect: "manual"`、独立 `AbortController` 超时与 body 上限；报告固定写出 `liveReadOnly: true`、`mutationsPerformed: false`、`onChainSettlementVerified: false`（`chain-check` 另含 `transactionsBroadcast: false`）。`chain-check` 会把 `--rpc` URL 原样写入 `target.rpcUrl`（多 RPC 时还写入 `crossCheck.rpcs[].rpcUrl`、`discrepancies[].values[].rpcUrl` 与 `CHAIN-010` 证据），使用带密钥的第三方 RPC 时请将报告视为敏感信息；`CHAIN-010` 只比较给定 RPC 返回值是否一致，不验证 RPC 诚实性。`scan-manifest` 报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false, readOnly: true }`；每一跳都复用 `scanUrl` 的独立超时（默认 8000 ms，可配）与 128 KiB body 上限，端点错误结构化记录为 `FETCH_FAILED` 等而不抛出，`--concurrency` 限制在 1–16。
@@ -348,6 +391,9 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018..021` 以及启发式的 `CATALOG-NAME-PATH-MISMATCH` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则、`X402-NET`、`MF-*` 与 `CATALOG-DUPLICATE-NAME` 为 `"error"`。
 16. **目录校验与协议规则隔离**：`check-catalog` 的目录级 findings（`CATALOG-DUPLICATE-NAME`、`CATALOG-NAME-PATH-MISMATCH`）与 manifest 校验码（`MF-*`）不占用 `X402-*` 编号，也不出现在 `rules` 目录；manifest 校验完全复用 `src/manifest.ts`，目录级逻辑只在 `src/check-catalog.ts` 中追加。相对路径统一 forward slash 并稳定排序，报告不含绝对路径（SARIF 的 `artifactLocation.uri` 为目录相对路径）。
 17. **基线对比只读且可复现**：`check-catalog --baseline <file>` 仅读取用户指定的本地 JSON 报告（不联网、不写基线、不修改当前目录），结构不符/不可读以 `BASELINE_READ_FAILED`/`BASELINE_INVALID` exit 2 拒绝；比较基于稳定 key（不含 message/行号）与多重集合计数，`baseline.file` 原样记录输入路径，不写时间戳；`--fail-on-new` 只影响退出码，不改写 `summary.verdict` 或报告问题列表；SARIF 的 fixed 项只记录在 `runs[0].properties["x402Doctor/baseline"]`，不伪造 fixed result。
+18. **`verify-manifest` 的声明核验边界**：`LIVE-001`..`LIVE-005` 是独立于 `X402-*` / `FAC-*` / `CHAIN-*` 的命名空间（不进入 `rules` 目录或 SARIF）；`verify-manifest` 复用 `scan-manifest` 的 URL 规划（未解析占位符直接 `skipped`、不发请求；替换值经 `encodeURIComponent`）与 `scanUrl` 的未支付请求层（只发 `Accept`/`User-Agent`，不带任何支付头、不发送 `example_request.headers/body`、`redirect: "manual"`、独立超时、128 KiB body 上限、固定并发 4）。`LIVE-002`/`LIVE-004` 只比较解析后网络等于 manifest `network` 的 accepts 选项；无匹配项时记 `warn`（无法确认）而非 `fail`，由 `LIVE-003` fail 报告网络不一致。`LIVE-004` 只做 `amount / 10^decimals` 与 `price_usd` 的十进制精确比较（无浮点），不验证 `asset`/`extra`/`scheme` 或 `price_usd` 的业务合理性。`LIVE-005` 只 warn 不 fail：使用与 `manifest.base_url` 不同的 `--base-url` 时报告未校验声明的 `base_url` 本身；`skipped` 端点与 `notEvaluated` 不阻断退出码。报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false }`；`target` 只含 manifest/覆盖信息，不含时间戳或凭证。
+
+`LIVE-001`..`LIVE-005` 在 `src/verify-manifest.ts` 的 `LIVE_RULE_DEFINITIONS` / `evaluateLiveChecks` 中独立维护，不占用 `X402-*` 编号，也不复用 `src/rules.ts` 的 `RuleContext`（仅复用 `RuleFinding` 形状与 `X402-*` 的 `pass/warn/fail + 中文说明 + evidence` 风格）。新增 LIVE 检查时沿用稳定 `LIVE-` ID、在 `verifyManifest` 的 `evaluateLiveChecks` 中只读观测数据（`LiveRequestObservation`），同步更新 `tests/verify-manifest.test.ts`、README §6.14 / §7.3 与 `docs/VERIFICATION.md` §2.12；不要将 manifest 声明核验逻辑塞进 `src/rules.ts` 的 21 条协议规则。修改 `scan-manifest.ts` 的 URL 规划或 `scanUrl` 的请求/解析行为会同时影响 `verify-manifest`，需运行两个测试文件。
 
 ## 7. 扩展规则
 
