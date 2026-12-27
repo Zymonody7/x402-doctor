@@ -34,6 +34,7 @@ import {
   buildCatalogSarif,
   buildManifestScanSarif,
   buildScanSarif,
+  buildVerifyManifestSarif,
   formatSarifLog,
 } from './sarif.ts';
 import {
@@ -123,7 +124,8 @@ VERIFY-MANIFEST OPTIONS (LIVE READ-ONLY UNPAID — compares manifest with actual
   --base-url <url>         override manifest.base_url (http/https, e.g. a local mock seller);
                            a differing override is reported as LIVE-005 warn
                            (manifest.base_url itself is then not verified)
-  --format human|json      human report (default) or machine-readable JSON
+  --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout
   --timeout <ms>           per-endpoint timeout (default ${DEFAULT_VERIFY_MANIFEST_TIMEOUT_MS})
   --config <file>          JSON config overrides (chains: decimals; v1Aliases)
   --fail-on-warn           exit 1 when warnings exist (LIVE-002/004/005 warn)
@@ -311,20 +313,43 @@ cap apply. Endpoints whose path still contains an unresolved placeholder
 
   --base-url <url>         override manifest.base_url (http/https, no query/hash;
                            e.g. a local mock seller or staging deployment)
-  --format human|json      human report (default) or machine-readable JSON
+  --format human|json|sarif  human report (default), machine-readable JSON or
+                           SARIF 2.1.0 (for CI / GitHub code scanning)
+  --out <file>             write the report to <file> instead of stdout (stdout
+                           stays empty; works with human, json and sarif)
   --timeout <ms>           per-endpoint timeout (default ${DEFAULT_VERIFY_MANIFEST_TIMEOUT_MS})
   --config <file>          JSON config overrides (chains: decimals; v1Aliases)
   --fail-on-warn           exit 1 when warnings exist (default: only fails exit 1)
 
+SARIF 2.1.0 (--format sarif):
+  - driver.rules always lists LIVE-001..LIVE-005 (LIVE_RULE_DEFINITIONS order);
+    LIVE-005 is warn-only so its defaultConfiguration.level is "warning"; the
+    other four default to "error".
+  - results contain only warn/fail LIVE findings (pass findings and skipped
+    endpoints produce no result): fail -> level "error", warn -> "warning".
+    Endpoint errors (network failure/timeout, non-402, unparseable challenge)
+    carry a LIVE-001 fail finding and appear as a LIVE-001 error result.
+  - automationDetails.id is "x402-doctor/verify-manifest". Every result points
+    at the manifest file (artifactLocation.uri = toSarifUri(manifestFile):
+    relative paths normalized/percent-encoded, absolute paths as file:///...;
+    region.startLine 1) with endpointMethod/endpointPath/endpointUrl/httpStatus/
+    status/reason/evidence in properties and a stable partialFingerprints
+    ["x402Doctor/v1"] derived from ruleId + method + manifest path + status +
+    evidence reason (not the message or resolved URL).
+
 Exit codes: 0 no LIVE fail (warnings allowed unless --fail-on-warn); 1 any LIVE
 finding fail (including endpoint errors: network failure/timeout, non-402,
 unparseable challenge); 2 usage / missing file / invalid manifest / no base_url
-/ invalid base_url / invalid config.
+/ invalid base_url / invalid config / output write error (OUTPUT_WRITE_FAILED).
+With --format json|sarif, operational errors are printed to stdout as
+{ "error": { "code", "message" } } (usage errors always go to stderr).
 
 Examples:
   x402-doctor verify-manifest service.yaml
   x402-doctor verify-manifest service.yaml --format json --timeout 5000
   x402-doctor verify-manifest service.yaml --base-url http://127.0.0.1:4020
+  x402-doctor verify-manifest service.yaml --format sarif --out x402-verify.sarif
+  x402-doctor verify-manifest service.yaml --base-url http://127.0.0.1:4020 --fail-on-warn
 `;
 
 const CHECK_CATALOG_HELP = `x402-doctor check-catalog <dir> [options]
@@ -767,7 +792,7 @@ async function runScanManifest(args: string[]): Promise<number> {
 async function runVerifyManifest(args: string[]): Promise<number> {
   const parsed = parseArgs(
     args,
-    ['format', 'timeout', 'config', 'base-url'],
+    ['format', 'timeout', 'config', 'base-url', 'out'],
     ['fail-on-warn', 'help'],
   );
   if (parsed.flags.has('help')) {
@@ -777,7 +802,7 @@ async function runVerifyManifest(args: string[]): Promise<number> {
   if (parsed.positionals.length !== 1) {
     throw new CliUsageError('verify-manifest requires exactly one <service.yaml> path');
   }
-  const format = parseFormat(parsed.values.format);
+  const format = parseFormatWithSarif(parsed.values.format);
   const timeoutMs = parseIntOption(
     parsed.values.timeout,
     'timeout',
@@ -793,10 +818,27 @@ async function runVerifyManifest(args: string[]): Promise<number> {
       config,
       baseUrlOverride: parsed.values['base-url'],
     });
-    if (format === 'json') {
-      process.stdout.write(`${formatVerifyManifestJsonReport(report)}\n`);
+    let output: string;
+    if (format === 'sarif') {
+      output = `${formatSarifLog(buildVerifyManifestSarif(report))}\n`;
+    } else if (format === 'json') {
+      output = `${formatVerifyManifestJsonReport(report)}\n`;
     } else {
-      process.stdout.write(formatVerifyManifestHumanReport(report));
+      output = formatVerifyManifestHumanReport(report);
+    }
+    if (parsed.values.out !== undefined) {
+      try {
+        writeFileSync(parsed.values.out, output, 'utf8');
+      } catch (error) {
+        throw new DoctorOperationalError(
+          'OUTPUT_WRITE_FAILED',
+          `could not write report to ${parsed.values.out}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    } else {
+      process.stdout.write(output);
     }
     if (report.summary.fail > 0 || report.summary.errors > 0) return 1;
     if (parsed.flags.has('fail-on-warn') && report.summary.warn > 0) return 1;

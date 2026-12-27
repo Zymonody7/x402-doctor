@@ -9,6 +9,14 @@
  *
  * Locations point at the manifest file (for `scan-manifest`, line 1) or the
  * scanned URL (for single `scan`), with the endpoint details in `properties`.
+ *
+ * `verify-manifest --format sarif` uses the same log shape with the five
+ * `LIVE-001`..`LIVE-005` rules always listed in `driver.rules` (the live
+ * checks are a fixed catalog, not derived from the 21 X402 rules). Results are
+ * the non-pass LIVE findings of non-skipped endpoints; endpoint request
+ * failures already carry a `LIVE-001` fail finding, so they appear as a
+ * `LIVE-001` error result. `artifactLocation.uri` points at the manifest
+ * (`region.startLine: 1`), like `scan-manifest` and `check-catalog`.
  */
 import { keccak256Hex } from './crypto/keccak.ts';
 import {
@@ -24,6 +32,7 @@ import {
 } from './scan-manifest.ts';
 import type { ScanReport } from './scanner.ts';
 import { stableStringify } from './util/stable-json.ts';
+import { LIVE_RULE_DEFINITIONS, type VerifyManifestReport } from './verify-manifest.ts';
 import { TOOL_NAME, VERSION } from './version.ts';
 
 export const SARIF_SCHEMA_URL = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -302,6 +311,106 @@ function finalizeLog(
     version: SARIF_VERSION,
     runs: [run],
   };
+}
+
+/**
+ * LIVE-005 is the only warn-only check in the LIVE catalog (it never fails),
+ * so its advertised default SARIF level is "warning". LIVE-001..LIVE-004 can
+ * fail and keep the "error" default.
+ */
+const LIVE_WARN_ONLY_RULE_IDS = new Set(['LIVE-005']);
+
+/**
+ * Rule metadata for `verify-manifest --format sarif`, derived 1:1 from
+ * `LIVE_RULE_DEFINITIONS` in `src/verify-manifest.ts`. All five rules are
+ * always listed in `driver.rules` because the LIVE catalog is fixed.
+ */
+export const LIVE_SARIF_RULES: readonly SarifRule[] = LIVE_RULE_DEFINITIONS.map((definition) => ({
+  id: definition.id,
+  name: definition.id,
+  shortDescription: { text: definition.title },
+  fullDescription: { text: definition.summary },
+  helpUri: SARIF_HELP_URI,
+  defaultConfiguration: {
+    level: LIVE_WARN_ONLY_RULE_IDS.has(definition.id) ? 'warning' : 'error',
+  },
+  properties: {
+    group: 'live',
+    when: 'unpaid-probe',
+    title: definition.title,
+    ...(LIVE_WARN_ONLY_RULE_IDS.has(definition.id) ? { warnOnly: true } : {}),
+  },
+}));
+
+/**
+ * Build a SARIF 2.1.0 log for a `verify-manifest` report.
+ *
+ * - `driver.rules` always contains LIVE-001..LIVE-005 (LIVE_RULE_DEFINITIONS
+ *   order); LIVE-005 defaults to "warning", the rest to "error".
+ * - `results` contains every warn/fail LIVE finding of non-skipped endpoints
+ *   (pass findings and skipped endpoints produce no result). fail -> "error",
+ *   warn -> "warning". Endpoint-level failures (network error, non-402,
+ *   unparseable challenge) already carry a LIVE-001 fail finding and therefore
+ *   appear as a LIVE-001 error result with `properties.error`.
+ * - Every result points at the manifest file (`toSarifUri(manifestFile)`,
+ *   `region.startLine: 1`), with the endpoint method/path/httpStatus/evidence
+ *   in `properties`.
+ * - `partialFingerprints["x402Doctor/v1"]` hashes ruleId + method + manifest
+ *   path + status + evidence reason (not the message or resolved URL), so it
+ *   is stable across `--base-url` hosts/ports.
+ */
+export function buildVerifyManifestSarif(report: VerifyManifestReport): SarifLog {
+  const manifestUri = toSarifUri(report.target.manifestFile);
+  const results: SarifResult[] = [];
+  const usedRuleIds = new Set<string>(LIVE_RULE_DEFINITIONS.map((definition) => definition.id));
+
+  for (const endpoint of report.endpoints) {
+    if (endpoint.status === 'skipped') continue;
+    for (const finding of endpoint.findings) {
+      if (finding.status === 'pass') continue;
+      const reason =
+        typeof finding.evidence.reason === 'string' ? finding.evidence.reason : null;
+      const result: SarifResult = {
+        ruleId: finding.id,
+        level: levelForStatus(finding.status),
+        message: {
+          text: `[${endpoint.method} ${endpoint.path}] ${finding.title}：${finding.message}`,
+        },
+        locations: locationForUri(manifestUri),
+        properties: {
+          endpointIndex: endpoint.index,
+          endpointMethod: endpoint.method,
+          endpointPath: endpoint.path,
+          endpointUrl: endpoint.url,
+          httpStatus: endpoint.httpStatus,
+          title: finding.title,
+          status: finding.status,
+          reason,
+          evidence: finding.evidence,
+          ...(endpoint.error ? { error: endpoint.error } : {}),
+        },
+        partialFingerprints: {
+          [SARIF_FINGERPRINT_KEY]: sarifFingerprint({
+            ruleId: finding.id,
+            method: endpoint.method,
+            path: endpoint.path,
+            status: finding.status,
+            reason,
+          }),
+        },
+      };
+      results.push(result);
+    }
+  }
+
+  const artifacts = results.length > 0 ? [{ location: { uri: manifestUri } }] : undefined;
+  return finalizeLog(
+    'x402-doctor/verify-manifest',
+    usedRuleIds,
+    results,
+    artifacts,
+    LIVE_SARIF_RULES,
+  );
 }
 
 /** Build a SARIF 2.1.0 log for a `scan-manifest` batch report. */
