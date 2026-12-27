@@ -23,13 +23,13 @@
 | `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
 | `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult`（本地 Keccak-256 计算完整字节码 `assetCodeHash`，不把完整字节码写入报告）/ `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、内部 `runSingleRpcCheck`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）、`checkChain`（单 RPC 或 `rpcUrls` 多 RPC：顺序执行各 RPC、组装 `crossCheck{rpcCount, rpcs[], comparedFields, discrepancies[], verdict}`、纯函数 `evaluateCrossCheck` 与 `CHAIN-010`）与人类/JSON 报告格式化（多 RPC 时 human 输出新增「交叉验证」段）；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
-| `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`normalizeBaseUrlOverride`（导出供 `verify-manifest` 复用）、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化。 |
+| `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`normalizeBaseUrlOverride`（导出供 `verify-manifest` 复用）、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化；基线对比：`manifestFindingKey`/`manifestEndpointErrorKey` 稳定 key、`collectManifestIssues`（仅 warn/fail findings 与端点 error；pass/skipped 不参与）、`compareManifestIssues` 多重集合分类、`computeManifestComparison`、`manifestIssueBaselineStates`（供 SARIF 使用）、`loadScanManifestBaselineReport`（结构校验 → `BASELINE_READ_FAILED`/`BASELINE_INVALID`）、`failOnNew` 缺少基线 → `BASELINE_REQUIRED`。 |
 | `src/verify-manifest.ts` | manifest 声明 vs 实际 402 challenge 核验：`LIVE_RULE_DEFINITIONS` 与 `LiveRuleId` 类型（`LIVE-001`..`LIVE-005`，独立于 `X402-*`）、纯函数 `evaluateLiveChecks`（LIVE-001 可解析 402 challenge；LIVE-002 `pay_to`；LIVE-003 `network`；LIVE-004 `price_usd` 与 `amount / 10^decimals` 精确十进制比较；LIVE-005 `--base-url` 覆盖提示）、`liveRequestErrorFinding`、`toLiveObservation`、`normalizeDecimalString`、`verifyManifest`（复用 `parseManifestFile`、`planEndpointTargets`、`mapWithConcurrency` 与 `scanUrl` 未支付路径，组装 `VerifyManifestReport`：`target`/`scope`/`options`/`endpoints`/`skipped`/`summary`/`notEvaluated`）与 human/JSON 报告格式化；不输出 SARIF。 |
 | `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、基线对比（`loadBaselineReport` 校验 JSON 报告 → `BASELINE_READ_FAILED`/`BASELINE_INVALID`；`manifestIssueKey`/`catalogFindingKey` 稳定 key；`collectCatalogIssues`；`compareCatalogIssues` 多重集合分类；`computeCatalogComparison`；`catalogIssueBaselineStates` 供 SARIF 使用）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
-| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 与 `CATALOG-NAME-PATH-MISMATCH` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`、`check-catalog --baseline` 时的 `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 项不输出为 result）。 |
+| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021` 与 `CATALOG-NAME-PATH-MISMATCH` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`、`scan-manifest --baseline` 与 `check-catalog --baseline` 时的 `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 项不输出为 result；`scan-manifest` 的 run properties 额外含 `newFails`/`newWarns`/`resolvedFails`/`resolvedWarns`/`newErrors`/`resolvedErrors`）。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` / `verify-manifest` / `check-catalog` 复用；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`verify-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF；`verify-manifest` 仅 human/JSON）、`--out` 文件输出、`check-catalog --baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`verify-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF；`verify-manifest` 仅 human/JSON）、`--out` 文件输出（`scan-manifest` 与 `check-catalog`）、`--baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -131,11 +131,17 @@ checkChain(options)                       // options.rpcUrls?: string[]（优先
 - 多 RPC 时：任一已比较字段不一致 → `CHAIN-010` fail（`discrepancies` 列出字段与 `{rpcUrl, value}`）；任一 RPC（含次级）`ok=false`（传输/操作错误，或自身单 RPC 检查有 fail）→ `CHAIN-010` fail（`failedRpcs` 列出 `{rpcUrl, error}`），即便没有字段差异；两者都无 → pass。`CHAIN-010` 只会 pass/fail。次级 RPC 的失败**不**产生 CLI 级错误（退出码 1 而非 2）；只有主 RPC 传输错误或任一非法 RPC URL 是退出码 2。`crossCheck` 只是对给定 RPC 返回值一致性的比较，不是独立信任源或多提供商核验。
 - 只使用只读方法 `eth_chainId`、`eth_call`、`eth_getCode`、`eth_getStorageAt`，从不调用 `eth_sendRawTransaction`、`personal_*`、`eth_sign` 等写/签名方法，不发送任何凭证或 API key 请求头；不查询余额、不读取合约源码，`eth_getCode` 结果只保留字节数与前 32 字节摘要（完整字节码只在本地内存中计算 Keccak-256 哈希，不写入报告）。
 
-### 3.5 `scanManifest` 数据流（manifest 批量未支付扫描）
+### 3.5 `scanManifest` 数据流（manifest 批量未支付扫描 + 可选基线对比）
 
 ```
-scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, baseUrlOverride })
+scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, baseUrlOverride, baseline?, failOnNew? })
   ├─ validate options（INVALID_OPTIONS）；normalize baseUrlOverride（INVALID_BASE_URL）
+  ├─ failOnNew && baseline === undefined → BASELINE_REQUIRED（CLI 已先按用法错误 exit 2）
+  ├─ loadScanManifestBaselineReport(baseline)（仅当给出 --baseline；在任何 manifest 校验/网络请求之前）
+  │     ├─ 路径为空/文件缺失/不可读（含目录）→ BASELINE_READ_FAILED（exit 2）
+  │     ├─ JSON.parse 失败 → BASELINE_INVALID（exit 2）
+  │     └─ 结构校验失败（reportVersion !== 1、endpoints 非数组、summary 缺计数字段/verdict、
+  │          endpoint 字段/status/findings 非法、status="error" 缺 error.code/message）→ BASELINE_INVALID（exit 2）
   ├─ parseManifestFile(file)
   │     ├─ FILE_READ_FAILED（exit 2）
   │     ├─ MANIFEST_INVALID（schema errors → exit 2，不发任何请求）
@@ -152,12 +158,28 @@ scanManifest({ file, timeoutMs, concurrency, config, fetchImpl, includeReports, 
   │     ├─ error: catch DoctorOperationalError/其他 → status=error + { code, message }
   │     └─ 结果按 manifest 下标预分配，输出顺序稳定
   ├─ 聚合 summary（endpointsTotal/scanned/skipped/error/pass/warn/fail/verdict）
-  └─ ManifestScanReport（无时间戳；顶层 notEvaluated 固定 X402-016/017/020/021；每个 scanReport.notEvaluated 可另含 X402-019 或 X402-021，且因未支付扫描总是含 X402-020/021）
+  ├─ 若有基线：
+  │     ├─ collectManifestIssues(current) / collectManifestIssues(baseline)
+  │     │     ├─ scanned 端点：仅 warn/fail findings（pass 跳过），按报告顺序
+  │     │     │     kind = finding-warn | finding-fail；severity = warning | error
+  │     │     │     key = finding:<fail|warn>:JSON[大写 method, manifest path, ruleId]
+  │     │     ├─ error 端点：kind = endpoint-error；severity = error；ruleId/title = null
+  │     │     │     key = endpoint:error:JSON[大写 method, manifest path, errorCode]
+  │     │     ├─ skipped 端点不参与
+  │     │     └─ URL/host/port/query/message/endpoint index 不进入 key
+  │     ├─ compareManifestIssues：按 key 多重集合计数；本次按规范顺序消费基线计数，
+  │     │     前 min(本次, 基线) 次 → unchanged；剩余本次 → new；剩余基线（按基线顺序）→ fixed
+  │     └─ report.options.failOnNew = failOnNew；report.baseline = { file, summary: {...基线 summary} }；
+  │           report.comparison = { new[], fixed[], unchangedCount, newFails, newWarns,
+  │                               resolvedFails, resolvedWarns, newErrors, resolvedErrors }
+  └─ ManifestScanReport（无时间戳；顶层 notEvaluated 固定 X402-016/017/020/021；每个 scanReport.notEvaluated 可另含 X402-019 或 X402-021，且因未支付扫描总是含 X402-020/021；无基线时不含 baseline/comparison，options 不含 failOnNew）
 ```
 
-- CLI 退出码：`fail > 0 || error > 0` → 1；否则 `--fail-on-warn && warn > 0` → 1；否则 0。CLI 级错误（文件/校验/选项/配置/base-url）→ 2。
+- CLI 退出码：无 `--baseline` 或无 `--fail-on-new`：`summary.fail > 0 || summary.error > 0` → 1；否则 `--fail-on-warn && summary.warn > 0` → 1；否则 0。带 `--baseline --fail-on-new`：`comparison.newFails > 0 || comparison.newErrors > 0` → 1；否则 `--fail-on-warn && comparison.newWarns > 0` → 1；否则 0（旧问题不阻断，报告 `summary.verdict` 不改写）。CLI 级错误（文件/校验/选项/配置/base-url/基线读取或校验/`--out` 写入失败/`--fail-on-new` 无 `--baseline`）→ 2。
 - `--include-reports` 才嵌入每个端点的完整 `ScanReport`；默认只嵌 `findings[]` 与 `scanSummary`。
 - `--base-url` 是显式覆盖（本地 mock / 预发），报告 `target.base_url_source = "override"`。
+- `--out <file>` 把 human/JSON/SARIF 报告写到文件（stdout 为空）；写入失败为 `OUTPUT_WRITE_FAILED`（exit 2，JSON/SARIF 模式结构化错误写到 stdout）。
+- 基线对比是本项目设计（非官方规范）：`baseline.file` 原样记录 CLI 参数；比较不含时间戳，重复运行逐字节一致；不校验基线是否来自可信运行或同一服务版本；`BASELINE_*` 错误码不属于 `X402-*`/`X402-NET`，不进入报告规则或 SARIF 规则目录。human 报告在端点结果与 `未评估` 之后追加「基线对比」段（每类明细最多 20 条）；SARIF 的 `baselineState` 与 `comparison.new` 计数顺序一致，fixed 项只进入 `runs[0].properties["x402Doctor/baseline"]`。
 
 ### 3.6 `checkCatalog` 数据流（目录级 manifest 校验 + 可选基线对比，纯本地）
 
@@ -265,17 +287,21 @@ buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(repo
   │     │    重复 name 一条 result（指向首个文件，properties.files 列出全部），目录名不一致一条 warning result
   │     ├─ check-catalog --baseline：每条 result 加 baselineState（"new"|"unchanged"，按 collectCatalogIssues
   │     │    规范顺序消费 comparison.new 计数：前 total-new 次 unchanged，其余 new）；fixed 不生成 result
+  │     ├─ scan-manifest --baseline：每条 result 加 baselineState（"new"|"unchanged"，按 collectManifestIssues
+  │     │    规范顺序消费 comparison.new 计数：前 total-new 次 unchanged，其余 new，含 X402-NET 结果）；fixed 不生成 result
   │     ├─ properties：端点 index/method/path/url、httpStatus、title、status、evidence（catalog 为 file/code/path/name/files）
   │     └─ partialFingerprints["x402Doctor/v1"] = keccak256(stableStringify(...)).slice(0,34)
   ├─ endpoint.status === "error" → X402-NET result（level error，properties.error）
   ├─ 有结果时 artifacts 列出对应 artifact URI（去重、按出现顺序）
-  └─ check-catalog --baseline 时 runs[0].properties["x402Doctor/baseline"] = {file, newCount, fixedCount,
-        unchangedCount, newErrors, newWarnings, resolvedErrors, resolvedWarnings, fixed[]}
+  ├─ check-catalog --baseline 时 runs[0].properties["x402Doctor/baseline"] = {file, newCount, fixedCount,
+  │     unchangedCount, newErrors, newWarnings, resolvedErrors, resolvedWarnings, fixed[]}
+  └─ scan-manifest --baseline 时 runs[0].properties["x402Doctor/baseline"] = {file, newCount, fixedCount,
+        unchangedCount, newFails, newWarns, resolvedFails, resolvedWarns, newErrors, resolvedErrors, fixed[]}
 ```
 
 - `X402-NET` 不属于 21 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。`X402-018..021` 的 warn 结果映射为 `level: "warning"`，其 `defaultConfiguration.level` 也为 `"warning"`。
 - `check-catalog` 的 `MF-*` 规则元数据在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中维护（`MF-PARSE`/`MF-TYPE`/`MF-REQUIRED`/`MF-VALUE`/`MF-CONDITIONAL`/`MF-UNKNOWN-KEY`，默认级别均为 error）；`CATALOG-DUPLICATE-NAME` 默认级别 error，`CATALOG-NAME-PATH-MISMATCH` 默认级别 warning（`properties.heuristic: true`）。manifest 校验结果只带 JSONPath（无源码行号），因此 `region.startLine` 固定为 1，`properties.path` 给出 JSONPath。
-- SARIF 2.1.0 没有 `fixed` result 状态：`check-catalog --baseline` 的 fixed 项不输出为 result，只记录在 `runs[0].properties["x402Doctor/baseline"]` 的计数与 `fixed[]` 明细中；`baselineState` 不影响 `partialFingerprints`/`locations`/`artifacts`/`ruleIndex`，`driver.rules` 仅含当前结果中的规则。
+- SARIF 2.1.0 没有 `fixed` result 状态：`check-catalog --baseline` 与 `scan-manifest --baseline` 的 fixed 项不输出为 result，只记录在 `runs[0].properties["x402Doctor/baseline"]` 的计数与 `fixed[]` 明细中；`baselineState` 不影响 `partialFingerprints`/`locations`/`artifacts`/`ruleIndex`，`driver.rules` 仅含当前结果中的规则。
 - 输出不含 pass；相同报告重复生成结果逐字节一致（fingerprint 稳定；基线模式亦无时间戳）。
 
 ## 4. 支付构造与验签
@@ -390,7 +416,7 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 14. **v1 卖方不泄漏凭证**：`/v1/weather-v1` 发往 mock 上游的请求只带 `accept` 与服务端注入的 `x-mock-upstream-auth`，不转发 `X-Payment`；`/__mock/observations` 只记录头名与布尔值（`credentialHeaderNames`），不记录凭证值。v1 被拒/重放的 402 body 只含 `error`/`reason` 与公开 challenge 字段。
 15. **SARIF 默认级别诚实映射**：仅 warn 的 `X402-018..021` 以及启发式的 `CATALOG-NAME-PATH-MISMATCH` 在 `tool.driver.rules[].defaultConfiguration.level` 中为 `"warning"`；其余可 fail 规则、`X402-NET`、`MF-*` 与 `CATALOG-DUPLICATE-NAME` 为 `"error"`。
 16. **目录校验与协议规则隔离**：`check-catalog` 的目录级 findings（`CATALOG-DUPLICATE-NAME`、`CATALOG-NAME-PATH-MISMATCH`）与 manifest 校验码（`MF-*`）不占用 `X402-*` 编号，也不出现在 `rules` 目录；manifest 校验完全复用 `src/manifest.ts`，目录级逻辑只在 `src/check-catalog.ts` 中追加。相对路径统一 forward slash 并稳定排序，报告不含绝对路径（SARIF 的 `artifactLocation.uri` 为目录相对路径）。
-17. **基线对比只读且可复现**：`check-catalog --baseline <file>` 仅读取用户指定的本地 JSON 报告（不联网、不写基线、不修改当前目录），结构不符/不可读以 `BASELINE_READ_FAILED`/`BASELINE_INVALID` exit 2 拒绝；比较基于稳定 key（不含 message/行号）与多重集合计数，`baseline.file` 原样记录输入路径，不写时间戳；`--fail-on-new` 只影响退出码，不改写 `summary.verdict` 或报告问题列表；SARIF 的 fixed 项只记录在 `runs[0].properties["x402Doctor/baseline"]`，不伪造 fixed result。
+17. **基线对比只读且可复现**：`check-catalog --baseline <file>` 与 `scan-manifest --baseline <file>` 都仅读取用户指定的本地 JSON 报告（不联网、不写基线、不修改当前目录/manifest），结构不符/不可读以 `BASELINE_READ_FAILED`/`BASELINE_INVALID` exit 2 拒绝（`scan-manifest` 在任何端点请求之前校验基线）；比较基于稳定 key（不含 message/行号；`scan-manifest` 还不含解析后 URL/host/port/query/端点顺序）与多重集合计数，`baseline.file` 原样记录输入路径，不写时间戳；`--fail-on-new` 只影响退出码，不改写 `summary.verdict` 或报告问题列表；SARIF 的 fixed 项只记录在 `runs[0].properties["x402Doctor/baseline"]`，不伪造 fixed result。`scan-manifest` 的 key 基于 manifest 的 `method` + 原始 `path`，修改 endpoint 方法/路径或规则集会使同一问题表现为 `fixed` + `new`。
 18. **`verify-manifest` 的声明核验边界**：`LIVE-001`..`LIVE-005` 是独立于 `X402-*` / `FAC-*` / `CHAIN-*` 的命名空间（不进入 `rules` 目录或 SARIF）；`verify-manifest` 复用 `scan-manifest` 的 URL 规划（未解析占位符直接 `skipped`、不发请求；替换值经 `encodeURIComponent`）与 `scanUrl` 的未支付请求层（只发 `Accept`/`User-Agent`，不带任何支付头、不发送 `example_request.headers/body`、`redirect: "manual"`、独立超时、128 KiB body 上限、固定并发 4）。`LIVE-002`/`LIVE-004` 只比较解析后网络等于 manifest `network` 的 accepts 选项；无匹配项时记 `warn`（无法确认）而非 `fail`，由 `LIVE-003` fail 报告网络不一致。`LIVE-004` 只做 `amount / 10^decimals` 与 `price_usd` 的十进制精确比较（无浮点），不验证 `asset`/`extra`/`scheme` 或 `price_usd` 的业务合理性。`LIVE-005` 只 warn 不 fail：使用与 `manifest.base_url` 不同的 `--base-url` 时报告未校验声明的 `base_url` 本身；`skipped` 端点与 `notEvaluated` 不阻断退出码。报告固定写出 `scope = { liveNetworkRequests: true, unpaidRequestsOnly: true, paymentsSent: false, onChainSettlementVerified: false }`；`target` 只含 manifest/覆盖信息，不含时间戳或凭证。
 
 `LIVE-001`..`LIVE-005` 在 `src/verify-manifest.ts` 的 `LIVE_RULE_DEFINITIONS` / `evaluateLiveChecks` 中独立维护，不占用 `X402-*` 编号，也不复用 `src/rules.ts` 的 `RuleContext`（仅复用 `RuleFinding` 形状与 `X402-*` 的 `pass/warn/fail + 中文说明 + evidence` 风格）。新增 LIVE 检查时沿用稳定 `LIVE-` ID、在 `verifyManifest` 的 `evaluateLiveChecks` 中只读观测数据（`LiveRequestObservation`），同步更新 `tests/verify-manifest.test.ts`、README §6.14 / §7.3 与 `docs/VERIFICATION.md` §2.12；不要将 manifest 声明核验逻辑塞进 `src/rules.ts` 的 21 条协议规则。修改 `scan-manifest.ts` 的 URL 规划或 `scanUrl` 的请求/解析行为会同时影响 `verify-manifest`，需运行两个测试文件。
@@ -411,4 +437,4 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 
 `src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增可 fail 的 X402 规则无需修改 SARIF 生成器；若新增“仅 warn”规则，请同步更新 `WARN_ONLY_RULE_IDS` 使其 `defaultConfiguration.level` 为 `"warning"`；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 与 `src/check-catalog.ts` 都复用 `parseManifestFile`，修改 manifest schema 校验（`src/manifest.ts`）时请同步确认类型化字段仍与官方 schema 一致，并在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中为任何新增 `MF-*` 码补充元数据。
 
-`check-catalog` 的目录级检查在 `src/check-catalog.ts` 的 `buildCatalogFindings` 中维护；新增目录级 finding 时请沿用 `CATALOG-*` 码与 `severity: "error"|"warning"` 结构，在 `src/sarif.ts` 的 `CATALOG_SARIF_RULES` 增加对应元数据，并同步更新 `tests/check-catalog.test.ts` 与 README §6.7.1 / §7.2。不要将目录级问题放进 `X402-*` 编号。基线对比的 key/多重集合/基线校验逻辑位于 `src/check-catalog.ts` 的 `manifestIssueKey`/`catalogFindingKey`/`compareCatalogIssues`/`loadBaselineReport`/`catalogIssueBaselineStates`；修改 key 组成或匹配规则会改变已有基线的 `new`/`fixed` 判定，属于兼容性变更，需同步更新 `tests/catalog-baseline.test.ts` 与 README §6.7.1「基线对比」/ `docs/VERIFICATION.md` §2.11。新增 `BASELINE_*` 错误码时只属于 CLI 运维错误，不加入 SARIF/manifest 规则目录。
+`check-catalog` 的目录级检查在 `src/check-catalog.ts` 的 `buildCatalogFindings` 中维护；新增目录级 finding 时请沿用 `CATALOG-*` 码与 `severity: "error"|"warning"` 结构，在 `src/sarif.ts` 的 `CATALOG_SARIF_RULES` 增加对应元数据，并同步更新 `tests/check-catalog.test.ts` 与 README §6.7.1 / §7.2。不要将目录级问题放进 `X402-*` 编号。基线对比的 key/多重集合/基线校验逻辑位于 `src/check-catalog.ts` 的 `manifestIssueKey`/`catalogFindingKey`/`compareCatalogIssues`/`loadBaselineReport`/`catalogIssueBaselineStates`；修改 key 组成或匹配规则会改变已有基线的 `new`/`fixed` 判定，属于兼容性变更，需同步更新 `tests/catalog-baseline.test.ts` 与 README §6.7.1「基线对比」/ `docs/VERIFICATION.md` §2.11。新增 `BASELINE_*` 错误码时只属于 CLI 运维错误，不加入 SARIF/manifest 规则目录。`scan-manifest` 的基线对比逻辑位于 `src/scan-manifest.ts` 的 `manifestFindingKey`/`manifestEndpointErrorKey`/`collectManifestIssues`/`compareManifestIssues`/`computeManifestComparison`/`loadScanManifestBaselineReport`/`manifestIssueBaselineStates`；修改 key 组成（method/path/ruleId/status/errorCode）或 `pass`/`skipped` 是否参与的口径会改变已有基线的 `new`/`fixed` 判定，属于兼容性变更，需同步更新 `tests/scan-manifest-baseline.test.ts`、README §6.12「基线对比」与本文件 §3.5/§3.8。`verify-manifest` 复用 `scan-manifest` 的 URL 规划（`planEndpointTargets`/`buildEndpointUrl`/`normalizeBaseUrlOverride`/`mapWithConcurrency`），修改这些导出函数会同时影响 `scan-manifest` 与 `verify-manifest`。
