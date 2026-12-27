@@ -1860,12 +1860,13 @@ describe('CLI verify-manifest', () => {
       expect(help.stdout).toContain(id);
     }
     expect(help.stdout).toContain('--base-url <url>');
-    expect(help.stdout).toContain('--format human|json');
+    expect(help.stdout).toContain('--format human|json|sarif');
+    expect(help.stdout).toContain('--out <file>');
     expect(help.stdout).toContain('--timeout <ms>');
     expect(help.stdout).toContain('--config <file>');
     expect(help.stdout).toContain('--fail-on-warn');
-    expect(help.stdout).not.toContain('--format human|json|sarif');
     expect(help.stdout).toContain('Exit codes: 0 no LIVE fail');
+    expect(help.stdout).toContain('SARIF 2.1.0');
 
     const top = await runCli(['--help']);
     expect(top.exitCode).toBe(0);
@@ -2164,7 +2165,9 @@ describe('CLI verify-manifest', () => {
       ['verify-manifest'],
       ['verify-manifest', 'a.yaml', 'b.yaml'],
       ['verify-manifest', 'a.yaml', '--format', 'xml'],
-      ['verify-manifest', 'a.yaml', '--format', 'sarif'],
+      ['verify-manifest', 'a.yaml', '--format', 'yaml'],
+      ['verify-manifest', 'a.yaml', '--format', 'sarif', '--timeout', '0'],
+      ['verify-manifest', 'a.yaml', '--out'],
       ['verify-manifest', 'a.yaml', '--timeout', '0'],
       ['verify-manifest', 'a.yaml', '--timeout', 'abc'],
       ['verify-manifest', 'a.yaml', '--bogus'],
