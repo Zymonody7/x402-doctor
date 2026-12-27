@@ -103,9 +103,18 @@ CHECK-CATALOG OPTIONS (OFFLINE — validates every service.yaml / *.service.yaml
 
 SCAN-MANIFEST OPTIONS (LIVE READ-ONLY UNPAID BATCH — requests every endpoint in the manifest)
   --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout
   --timeout <ms>           per-endpoint timeout (default ${DEFAULT_SCAN_MANIFEST_TIMEOUT_MS})
   --concurrency <n>        parallel endpoint requests, ${MIN_SCAN_MANIFEST_CONCURRENCY}-${MAX_SCAN_MANIFEST_CONCURRENCY} (default ${DEFAULT_SCAN_MANIFEST_CONCURRENCY})
   --config <file>          JSON config overrides (chains, v1Aliases, supportedSchemes)
+  --baseline <file>        compare against a previous scan-manifest --format json report
+                           (stable method+path keys, no URL/port/query/order; adds
+                           baseline/comparison to JSON, 基线对比 to human, baselineState
+                           to SARIF; read/parse errors exit 2)
+  --fail-on-new            with --baseline: exit 1 only for NEW fail findings or NEW
+                           endpoint errors (and NEW warn findings when --fail-on-warn
+                           is also given); unchanged/fixed problems never fail.
+                           Without --baseline: usage error (exit 2)
   --fail-on-warn           exit 1 when warnings exist (default: only failures/errors exit 1)
   --include-reports        embed each endpoint's full ScanReport (larger JSON)
   --base-url <url>         override manifest.base_url (http/https, e.g. a local mock seller)
@@ -149,17 +158,21 @@ CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId/eth_call/eth_getCode/eth
 EXIT CODES
   0  no failed rules (warnings allowed unless --fail-on-warn); with
      check-catalog --baseline --fail-on-new: no NEW errors (and no new warnings
-     when --fail-on-warn is also given), even if unchanged issues remain
+     when --fail-on-warn is also given), even if unchanged issues remain; with
+     scan-manifest --baseline --fail-on-new: no NEW fail findings and no NEW
+     endpoint errors (and no new warn findings when --fail-on-warn is also
+     given), even if unchanged failures/errors remain
   1  at least one failed rule, an invalid manifest (check-manifest), a
      failing catalog (check-catalog: any invalid manifest or duplicate name),
      new errors/warnings under check-catalog --baseline --fail-on-new, a
-     scan-manifest endpoint error, or a verify-manifest LIVE-* fail
+     scan-manifest endpoint error, new fail findings / endpoint errors under
+     scan-manifest --baseline --fail-on-new, or a verify-manifest LIVE-* fail
      (including endpoint errors: network failure/timeout, non-402,
      unparseable challenge)
   2  usage, network, file, directory, invalid manifest (scan-manifest /
      verify-manifest), empty catalog (check-catalog), unreadable/invalid
-     baseline report (check-catalog BASELINE_READ_FAILED / BASELINE_INVALID)
-     or offline payment-generation error
+     baseline report (BASELINE_READ_FAILED / BASELINE_INVALID), output write
+     failure (OUTPUT_WRITE_FAILED) or offline payment-generation error
 
 SCOPE
   scan/mock/check-manifest/check-catalog/rules are offline and never broadcast
@@ -223,20 +236,46 @@ Per-endpoint request failures are recorded as endpoint errors and make the
 batch verdict FAIL (exit 1) without aborting other endpoints.
 
   --format human|json|sarif
+  --out <file>             write the report to <file> instead of stdout
   --timeout <ms>           per-endpoint timeout (default ${DEFAULT_SCAN_MANIFEST_TIMEOUT_MS})
   --concurrency <n>        parallel endpoint requests, ${MIN_SCAN_MANIFEST_CONCURRENCY}-${MAX_SCAN_MANIFEST_CONCURRENCY} (default ${DEFAULT_SCAN_MANIFEST_CONCURRENCY})
   --config <file>
+  --baseline <file>        compare against a previous scan-manifest --format json report.
+                           Problems are matched by a stable key: manifest method +
+                           manifest path + rule id (+ status fail/warn) for findings, and
+                           manifest method + path + error code for endpoint errors; the
+                           resolved URL/host/port, query string, endpoint index/order,
+                           messages and pass findings do not participate. Multiset counts:
+                           new / fixed / unchanged. JSON adds baseline{file,summary} and
+                           comparison{new,fixed,unchangedCount,newFails,newWarns,resolvedFails,
+                           resolvedWarns,newErrors,resolvedErrors}; human adds a 基线对比
+                           section; SARIF adds baselineState ("new"|"unchanged") to each
+                           result and records fixed problems under runs[0].properties
+                           ["x402Doctor/baseline"].fixed (fixed problems are not results).
+  --fail-on-new            requires --baseline. Exit 1 only when comparison.newFails > 0 or
+                           comparison.newErrors > 0 (or comparison.newWarns > 0 when
+                           --fail-on-warn is also given); unchanged/fixed problems never
+                           fail. Without --fail-on-new, exit codes remain the full-report
+                           semantics.
   --fail-on-warn
   --include-reports        embed each endpoint's full ScanReport in JSON output
   --base-url <url>         override manifest.base_url (http/https; e.g. local mock)
 
-Exit codes: 0 no failures/errors (warnings allowed unless --fail-on-warn),
-1 rule failure or endpoint error, 2 usage / missing file / invalid manifest.
+Exit codes: 0 no failures/errors (warnings allowed unless --fail-on-warn), or
+with --baseline --fail-on-new no new blocking problems; 1 rule failure or
+endpoint error, or new blocking problems under --baseline --fail-on-new; 2 usage
+/ missing file / invalid manifest / invalid baseline (BASELINE_READ_FAILED /
+BASELINE_INVALID) / output write error / --fail-on-new without --baseline.
+With --format json|sarif, operational errors are printed to stdout as
+{ "error": { "code", "message" } }.
 
 Examples:
   x402-doctor scan-manifest examples/service.yaml
   x402-doctor scan-manifest service.yaml --format json --concurrency 2
+  x402-doctor scan-manifest service.yaml --format json --out scan-report.json
+  x402-doctor scan-manifest service.yaml --baseline scan-baseline.json --fail-on-new
   x402-doctor scan-manifest service.yaml --format sarif --include-reports
+  x402-doctor scan-manifest service.yaml --baseline scan-baseline.json --fail-on-new --fail-on-warn --format sarif
 `;
 
 const VERIFY_MANIFEST_HELP = `x402-doctor verify-manifest <service.yaml> [options]
@@ -644,8 +683,8 @@ async function runScan(args: string[]): Promise<number> {
 async function runScanManifest(args: string[]): Promise<number> {
   const parsed = parseArgs(
     args,
-    ['format', 'timeout', 'concurrency', 'config', 'base-url'],
-    ['fail-on-warn', 'include-reports', 'help'],
+    ['format', 'timeout', 'concurrency', 'config', 'base-url', 'baseline', 'out'],
+    ['fail-on-warn', 'include-reports', 'fail-on-new', 'help'],
   );
   if (parsed.flags.has('help')) {
     process.stdout.write(SCAN_MANIFEST_HELP);
@@ -669,6 +708,12 @@ async function runScanManifest(args: string[]): Promise<number> {
     MIN_SCAN_MANIFEST_CONCURRENCY,
     MAX_SCAN_MANIFEST_CONCURRENCY,
   );
+  const failOnWarn = parsed.flags.has('fail-on-warn');
+  const failOnNew = parsed.flags.has('fail-on-new');
+  const baseline = parsed.values.baseline;
+  if (failOnNew && baseline === undefined) {
+    throw new CliUsageError('--fail-on-new requires --baseline <file>');
+  }
   try {
     const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
     const report = await scanManifest({
@@ -678,16 +723,40 @@ async function runScanManifest(args: string[]): Promise<number> {
       config,
       includeReports: parsed.flags.has('include-reports'),
       baseUrlOverride: parsed.values['base-url'],
+      baseline,
+      failOnNew,
     });
+    let output: string;
     if (format === 'sarif') {
-      process.stdout.write(`${formatSarifLog(buildManifestScanSarif(report))}\n`);
+      output = `${formatSarifLog(buildManifestScanSarif(report))}\n`;
     } else if (format === 'json') {
-      process.stdout.write(`${formatManifestScanJsonReport(report)}\n`);
+      output = `${formatManifestScanJsonReport(report)}\n`;
     } else {
-      process.stdout.write(formatManifestScanHumanReport(report));
+      output = formatManifestScanHumanReport(report);
+    }
+    if (parsed.values.out !== undefined) {
+      try {
+        writeFileSync(parsed.values.out, output, 'utf8');
+      } catch (error) {
+        throw new DoctorOperationalError(
+          'OUTPUT_WRITE_FAILED',
+          `could not write report to ${parsed.values.out}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    } else {
+      process.stdout.write(output);
+    }
+    if (baseline !== undefined && failOnNew) {
+      const comparison = report.comparison;
+      if (comparison === undefined) return 1; // defensive: baseline always yields comparison
+      if (comparison.newFails > 0 || comparison.newErrors > 0) return 1;
+      if (failOnWarn && comparison.newWarns > 0) return 1;
+      return 0;
     }
     if (report.summary.fail > 0 || report.summary.error > 0) return 1;
-    if (parsed.flags.has('fail-on-warn') && report.summary.warn > 0) return 1;
+    if (failOnWarn && report.summary.warn > 0) return 1;
     return 0;
   } catch (error) {
     if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);

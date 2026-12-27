@@ -17,7 +17,11 @@ import {
   type CatalogReport,
 } from './check-catalog.ts';
 import { RULE_DEFINITIONS, type RuleDefinition, type RuleFinding } from './rules.ts';
-import type { ManifestScanReport } from './scan-manifest.ts';
+import {
+  manifestIssueBaselineStates,
+  type ManifestBaselineState,
+  type ManifestScanReport,
+} from './scan-manifest.ts';
 import type { ScanReport } from './scanner.ts';
 import { stableStringify } from './util/stable-json.ts';
 import { TOOL_NAME, VERSION } from './version.ts';
@@ -45,7 +49,7 @@ export interface SarifResult {
   ruleId: string;
   ruleIndex?: number;
   /** Present only when a baseline report was compared (`new` or `unchanged`). */
-  baselineState?: CatalogBaselineState;
+  baselineState?: CatalogBaselineState | ManifestBaselineState;
   level: SarifLevel;
   message: { text: string };
   locations: Array<{
@@ -306,12 +310,21 @@ export function buildManifestScanSarif(report: ManifestScanReport): SarifLog {
   const results: SarifResult[] = [];
   const usedRuleIds = new Set<string>();
 
+  // When a baseline was compared, annotate each result in canonical problem
+  // order (endpoint order: non-pass findings, then endpoint error) with its
+  // baselineState. Fixed problems are not emitted as SARIF results.
+  const baselineStates = manifestIssueBaselineStates(report);
+  let baselineStateIndex = 0;
+  const nextBaselineState = (): ManifestBaselineState | undefined =>
+    baselineStates ? baselineStates[baselineStateIndex++] : undefined;
+
   for (const endpoint of report.endpoints) {
     if (endpoint.status === 'scanned') {
       for (const finding of endpoint.findings) {
         if (finding.status === 'pass') continue;
         usedRuleIds.add(finding.id);
-        results.push({
+        const baselineState = nextBaselineState();
+        const result: SarifResult = {
           ruleId: finding.id,
           level: levelForStatus(finding.status),
           message: {
@@ -336,11 +349,14 @@ export function buildManifestScanSarif(report: ManifestScanReport): SarifLog {
               message: finding.message,
             }),
           },
-        });
+        };
+        if (baselineState !== undefined) result.baselineState = baselineState;
+        results.push(result);
       }
     } else if (endpoint.status === 'error' && endpoint.error) {
       usedRuleIds.add(X402_NET_RULE_ID);
-      results.push({
+      const baselineState = nextBaselineState();
+      const result: SarifResult = {
         ruleId: X402_NET_RULE_ID,
         level: 'error',
         message: {
@@ -363,13 +379,40 @@ export function buildManifestScanSarif(report: ManifestScanReport): SarifLog {
             code: endpoint.error.code,
           }),
         },
-      });
+      };
+      if (baselineState !== undefined) result.baselineState = baselineState;
+      results.push(result);
     }
   }
 
   const artifacts =
     results.length > 0 ? [{ location: { uri: manifestUri } }] : undefined;
-  return finalizeLog('x402-doctor/scan-manifest', usedRuleIds, results, artifacts);
+  const runProperties =
+    report.baseline && report.comparison
+      ? {
+          'x402Doctor/baseline': {
+            file: report.baseline.file,
+            newCount: report.comparison.new.length,
+            fixedCount: report.comparison.fixed.length,
+            unchangedCount: report.comparison.unchangedCount,
+            newFails: report.comparison.newFails,
+            newWarns: report.comparison.newWarns,
+            resolvedFails: report.comparison.resolvedFails,
+            resolvedWarns: report.comparison.resolvedWarns,
+            newErrors: report.comparison.newErrors,
+            resolvedErrors: report.comparison.resolvedErrors,
+            fixed: report.comparison.fixed,
+          },
+        }
+      : undefined;
+  return finalizeLog(
+    'x402-doctor/scan-manifest',
+    usedRuleIds,
+    results,
+    artifacts,
+    [],
+    runProperties,
+  );
 }
 
 /** Build a SARIF 2.1.0 log for a single-endpoint `scan` report. */
