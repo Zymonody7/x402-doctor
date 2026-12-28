@@ -40,6 +40,86 @@ jobs:
       - name: Validate the example manifest catalog (offline)
         run: bun src/cli.ts check-catalog examples
 
+  binary:
+    name: Single-file binary build and smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Build single-file binary
+        run: |
+          bash scripts/build-binary.sh
+          ls -lh dist/x402-doctor
+          file dist/x402-doctor
+      - name: Binary version and rule catalog
+        run: |
+          dist/x402-doctor --version
+          dist/x402-doctor rules --format json > /tmp/x402-rules.json
+          rule_count="$(grep -o '"id": "X402-[0-9][0-9][0-9]"' /tmp/x402-rules.json | sort -u | wc -l)"
+          echo "rules=$rule_count"
+          test "$rule_count" -eq 21
+          dist/x402-doctor rules
+      - name: Binary offline manifest checks
+        run: |
+          dist/x402-doctor check-manifest examples/service.yaml
+          dist/x402-doctor check-catalog examples
+      - name: Binary full smoke (quick checks + local mock/scan end-to-end)
+        run: bash scripts/smoke-binary.sh
+      - name: Upload single-file binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: x402-doctor-linux-x64
+          path: dist/x402-doctor
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    name: Docker image build and smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t x402-doctor:ci .
+      - name: Image metadata
+        run: |
+          docker image ls x402-doctor:ci --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          docker image inspect x402-doctor:ci --format 'arch={{.Architecture}} os={{.Os}} user={{.Config.User}} entrypoint={{json .Config.Entrypoint}} cmd={{json .Config.Cmd}}'
+      - name: Smoke test image (version, rules, manifest, catalog)
+        run: |
+          docker run --rm x402-doctor:ci --version
+          docker run --rm x402-doctor:ci rules --format json > /tmp/x402-rules.json
+          rule_count="$(grep -o '"id": "X402-[0-9][0-9][0-9]"' /tmp/x402-rules.json | sort -u | wc -l)"
+          echo "rules=$rule_count"
+          test "$rule_count" -eq 21
+          docker run --rm -v "$PWD/examples:/examples:ro" x402-doctor:ci check-manifest /examples/service.yaml
+          docker run --rm -v "$PWD/examples:/examples:ro" x402-doctor:ci check-catalog /examples
+      - name: Smoke test image (mock + scan over localhost)
+        run: |
+          docker run -d --name x402-mock -p 127.0.0.1:14020:14020 x402-doctor:ci mock --port 14020 --host 0.0.0.0
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:14020/healthz >/dev/null 2>&1 && break
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:14020/healthz
+          docker run --rm --network host x402-doctor:ci scan http://127.0.0.1:14020/v1/weather --format json > /tmp/x402-scan.json
+          grep -q '"verdict": "pass"' /tmp/x402-scan.json
+          grep -q '"pass": 17' /tmp/x402-scan.json
+          set +e
+          docker run --rm --network host x402-doctor:ci scan http://127.0.0.1:14020/v1/broken --format json > /tmp/x402-broken.json
+          code=$?
+          set -e
+          echo "broken-exit=$code"
+          test "$code" -eq 1
+          grep -q '"fail": 7' /tmp/x402-broken.json
+      - name: Stop mock container
+        if: always()
+        run: docker rm -f x402-mock >/dev/null 2>&1 || true
+
   scan:
     name: Scan seller endpoint (manual dispatch)
     if: github.event_name == 'workflow_dispatch'

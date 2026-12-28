@@ -31,7 +31,7 @@ describe('GitHub Action and workflow configuration', () => {
     ) as any;
     expect(workflow.name).toBe('x402-doctor');
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    expect(Object.keys(workflow.jobs)).toEqual(['tests', 'scan']);
+    expect(Object.keys(workflow.jobs)).toEqual(['tests', 'binary', 'docker', 'scan']);
     const testRuns = workflow.jobs.tests.steps.map((step: any) => step.run).filter(Boolean);
     expect(testRuns).toContain('bun test');
     expect(testRuns).toContain('bun src/cli.ts check-manifest examples/service.yaml');
