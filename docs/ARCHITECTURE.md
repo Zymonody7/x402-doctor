@@ -9,6 +9,7 @@
 3. **协议检查与模拟分离**：对真实 challenge 的解析/规则检查不需要任何密钥；只有显式的支付回放（`--payment` / `--generate-payment`）会生成或发送凭证。
 4. **不在夹具里说假话**：本地结算响应始终带 `mock: true` / `simulated: true`，报告固定写出 `onChainSettlementVerified: false`；代码与文档不声称完成了链上结算。
 5. **凭证最小暴露**：凭证不出现在报告中；回显检测只记录位置；mock 观测端点不返回原始头值。
+6. **可分发且可复现**：同一份零依赖源码既可用 Bun 直接运行，也可由 `scripts/build-binary.sh` 编译为内嵌 Bun 运行时的单文件二进制（`dist/x402-doctor`，不提交到 git），或通过 `Dockerfile` 构建为只含该二进制的 distroless 非 root 镜像；构建产物不改变 CLI 行为，冒烟脚本只访问 `127.0.0.1`。
 
 ## 2. 模块职责
 
@@ -35,6 +36,10 @@
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
 | `src/util/*` | 严格 base64、hex/bytes、EIP-55 地址、稳定 JSON 序列化。 |
 | `src/test-keys.ts` | 从公开标签派生 `TEST-ONLY` 密钥与地址（任何拿到源码的人都能算出私钥）。 |
+| `scripts/build-binary.sh` | 单文件二进制构建入口（`bun build --compile ./src/cli.ts --outfile dist/x402-doctor`，`set -euo pipefail`）：`--outfile <path>`/位置参数覆盖输出、`--clean` 清空 `dist/`、`--smoke` 构建后运行冒烟；`BUN` 环境变量可覆盖 Bun 可执行文件；在 `mktemp -d` 临时目录中编译并通过 `EXIT` trap 清理 Bun 1.4.5 在 cwd 留下的隐藏 `*.bun-build` 临时文件。**只做构建，不参与 CLI 运行时**。 |
+| `scripts/smoke-binary.sh` | 已编译二进制的真实冒烟（`--bin <path>`、`--mode all|quick|e2e`）：`quick` 检查 `--version`/`--help`、`rules --format json` 21 条唯一 `X402-*`、`check-manifest`/`check-catalog examples`、错误退出码 2；`e2e` 启动 `<bin> mock --port 0`、解析 `Base URL`、用 `EXIT` trap 停止并清理，断言 clean 17 pass、`--generate-payment` 21 pass、broken 7 fail（退出码 1）与 human 报告。只访问 `127.0.0.1`，不访问外网。 |
+| `Dockerfile` / `.dockerignore` | 两阶段镜像：`oven/bun:1.4.5 AS build` 中 `bun build --compile`（仅 `COPY package.json` 与 `src/`，无依赖安装步骤、无 `tsconfig.json`），`gcr.io/distroless/base-debian12:nonroot` 运行阶段只含 `/usr/local/bin/x402-doctor`（`USER nonroot:nonroot`、`ENTRYPOINT ["x402-doctor"]`、`CMD ["--help"]`）；`.dockerignore` 排除 `.git`/`tests`/`docs`/`dist` 等。 |
+| `.github/workflows/x402-doctor.yml` | CI：`tests`（`bun test` + `check-manifest` + `check-catalog examples`）、`binary`（`scripts/build-binary.sh` + 显式二进制命令 + `scripts/smoke-binary.sh` + 上传 `x402-doctor-linux-x64` artifact）、`docker`（`docker build` + 镜像内命令 + 容器间 `mock`/`scan` e2e + `if: always()` 清理）、`scan`（仅 `workflow_dispatch`）。 |
 
 ## 3. `scanUrl` 数据流
 
@@ -446,3 +451,31 @@ POST/GET /v1/weather, /v1/leaky or /v1/sloppy
 `src/sarif.ts` 的规则元数据直接从 `RULE_DEFINITIONS` 派生（`shortDescription` = `title`，`fullDescription` = `summary`），新增可 fail 的 X402 规则无需修改 SARIF 生成器；若新增“仅 warn”规则，请同步更新 `WARN_ONLY_RULE_IDS` 使其 `defaultConfiguration.level` 为 `"warning"`；只有新增“合成操作规则”（如 `X402-NET`）时才需要显式加入。`src/scan-manifest.ts` 与 `src/check-catalog.ts` 都复用 `parseManifestFile`，修改 manifest schema 校验（`src/manifest.ts`）时请同步确认类型化字段仍与官方 schema 一致，并在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中为任何新增 `MF-*` 码补充元数据。
 
 `check-catalog` 的目录级检查在 `src/check-catalog.ts` 的 `buildCatalogFindings` 中维护；新增目录级 finding 时请沿用 `CATALOG-*` 码与 `severity: "error"|"warning"` 结构，在 `src/sarif.ts` 的 `CATALOG_SARIF_RULES` 增加对应元数据，并同步更新 `tests/check-catalog.test.ts` 与 README §6.7.1 / §7.2。不要将目录级问题放进 `X402-*` 编号。基线对比的 key/多重集合/基线校验逻辑位于 `src/check-catalog.ts` 的 `manifestIssueKey`/`catalogFindingKey`/`compareCatalogIssues`/`loadBaselineReport`/`catalogIssueBaselineStates`；修改 key 组成或匹配规则会改变已有基线的 `new`/`fixed` 判定，属于兼容性变更，需同步更新 `tests/catalog-baseline.test.ts` 与 README §6.7.1「基线对比」/ `docs/VERIFICATION.md` §2.11。新增 `BASELINE_*` 错误码时只属于 CLI 运维错误，不加入 SARIF/manifest 规则目录。`scan-manifest` 的基线对比逻辑位于 `src/scan-manifest.ts` 的 `manifestFindingKey`/`manifestEndpointErrorKey`/`collectManifestIssues`/`compareManifestIssues`/`computeManifestComparison`/`loadScanManifestBaselineReport`/`manifestIssueBaselineStates`；修改 key 组成（method/path/ruleId/status/errorCode）或 `pass`/`skipped` 是否参与的口径会改变已有基线的 `new`/`fixed` 判定，属于兼容性变更，需同步更新 `tests/scan-manifest-baseline.test.ts`、README §6.12「基线对比」与本文件 §3.5/§3.8。`verify-manifest` 复用 `scan-manifest` 的 URL 规划（`planEndpointTargets`/`buildEndpointUrl`/`normalizeBaseUrlOverride`/`mapWithConcurrency`），修改这些导出函数会同时影响 `scan-manifest` 与 `verify-manifest`。
+
+## 8. 分发：单文件二进制与 Docker 镜像
+
+分发流程复用同一个 CLI 入口 `src/cli.ts` 与零依赖源码树，不引入第二套代码路径：
+
+```
+scripts/build-binary.sh [--outfile <path>] [--clean] [--smoke]
+  └─ ( cd "$WORK_TMP" && bun build --compile src/cli.ts --outfile dist/x402-doctor )
+       ├─ 内嵌 Bun 1.4.5 运行时 + 26 个打包模块（无 node_modules、无 tsconfig.json）
+       ├─ 默认产物 dist/x402-doctor（.gitignore 忽略 dist/、*.bun-build）
+       └─ 临时工作目录由 EXIT trap 删除（Bun 1.4.5 会在编译 cwd 留下 .<hash>-00000000.bun-build）
+
+scripts/smoke-binary.sh [--bin <path>] [--mode all|quick|e2e]
+  ├─ quick: --version / --help / rules --format json（21 条）/ check-manifest / check-catalog / exit 2
+  └─ e2e:   <bin> mock --port 0 → 解析 Base URL → <bin> scan（clean 17 pass、--generate-payment 21 pass、broken 7 fail exit 1）
+            只访问 127.0.0.1；EXIT/INT/TERM trap 停止 mock 并删除临时目录
+
+Dockerfile（多阶段）
+  ├─ FROM oven/bun:1.4.5 AS build   COPY package.json, src/ → bun build --compile → /out/x402-doctor
+  └─ FROM gcr.io/distroless/base-debian12:nonroot
+       COPY --from=build /out/x402-doctor /usr/local/bin/x402-doctor
+       USER nonroot:nonroot / ENTRYPOINT ["x402-doctor"] / CMD ["--help"]
+```
+
+- **单一实现**：编译产物与 `bun src/cli.ts` 共用 `main()` 与 `if (import.meta.main)` 入口；`bun build --compile` 下 `import.meta.main` 为真，进程退出码通过 `process.exit(code)` 传递（`scan` 失败退出 1、用法/操作错误退出 2），`Bun.serve`（`mock`）、`Bun.YAML`（`manifest`）与本地密码学在单文件二进制中均可用（由 `scripts/smoke-binary.sh` 实测）。
+- **运行时不联网**：二进制与镜像内的 `scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 与直接用 Bun 运行完全相同（离线命令不访问外网；联网命令仍需显式调用并遵循 §6 的不变量）。Docker 运行阶段为 distroless、非 root、无 shell；`docker build` 阶段需要拉取固定标签的 `oven/bun:1.4.5` 与 `gcr.io/distroless/base-debian12:nonroot`。仓库没有 `tsconfig.json`，Dockerfile 不复制它，也不执行依赖安装步骤。
+- **测试分层**：`tests/distribution.test.ts` 只做快速的静态检查（脚本可执行/严格模式/参数与 trap、`Dockerfile` 阶段与基础镜像、`.dockerignore`/`.gitignore`、`package.json` scripts 与零依赖、workflow jobs），**不在** `bun test` 内执行 `bun build --compile` 或 `docker build`；真正的编译/构建与冒烟由 CI 的 `binary` / `docker` job 以及本地 `bun run build:binary` / `bun run smoke:binary` / `docker build` 完成（验证记录见 `docs/VERIFICATION.md` §2.14）。
+- **边界**：产物为单平台原生二进制（约 85–105 MB，内嵌 Bun 运行时），未签名/未 strip；CI 目前只构建 linux/x64 二进制与 linux/amd64 镜像；镜像未推送到 registry，未做多架构/SBOM/签名。修改 `src/cli.ts` 的入口或退出码逻辑时，需同时确认 `scripts/smoke-binary.sh` 的断言（21 条规则、17/21/7 计数、退出码 0/1/2）仍然成立。
