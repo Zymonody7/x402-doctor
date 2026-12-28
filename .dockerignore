@@ -1,0 +1,21 @@
+# The Docker build only needs package.json and src/ (single-file compile).
+.git
+.gitignore
+.github
+node_modules
+dist
+coverage
+.check
+tests
+docs
+examples
+scripts
+action.yml
+README.md
+LICENSE
+Dockerfile
+.dockerignore
+*.log
+.DS_Store
+.env
+.env.*
