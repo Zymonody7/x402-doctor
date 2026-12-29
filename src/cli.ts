@@ -32,6 +32,8 @@ import { formatHumanReport, formatJsonReport } from './report.ts';
 import { RULE_DEFINITIONS } from './rules.ts';
 import {
   buildCatalogSarif,
+  buildChainCheckSarif,
+  buildFacilitatorSarif,
   buildManifestScanSarif,
   buildScanSarif,
   buildVerifyManifestSarif,
@@ -141,7 +143,8 @@ MOCK OPTIONS (LOCAL MOCK ONLY — no on-chain settlement)
 FACILITATOR OPTIONS (READ-ONLY LIVE CHECK — single GET /supported)
   --url <url>              facilitator base URL (default: ${DEFAULT_FACILITATOR_URL});
                            a URL already ending in /supported is used as-is
-  --format human|json      human report (default) or machine-readable JSON
+  --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout
   --timeout <ms>           request timeout (default 8000)
   --config <file>          JSON config overrides (chains, supportedSchemes)
 
@@ -153,7 +156,8 @@ CHAIN-CHECK OPTIONS (READ-ONLY LIVE RPC — eth_chainId/eth_call/eth_getCode/eth
                            may be repeated (--rpc <url-a> --rpc <url-b>) to run the
                            full CHAIN-001..009 check on each RPC and cross-check
                            the results with CHAIN-010 (first --rpc is the primary)
-  --format human|json      human report (default) or machine-readable JSON
+  --format human|json|sarif human report (default), machine-readable JSON or SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout
   --timeout <ms>           per-request timeout (default 8000)
   --config <file>          JSON config overrides (chains: asset, decimals, eip712, symbol)
 
@@ -174,7 +178,8 @@ EXIT CODES
   2  usage, network, file, directory, invalid manifest (scan-manifest /
      verify-manifest), empty catalog (check-catalog), unreadable/invalid
      baseline report (BASELINE_READ_FAILED / BASELINE_INVALID), output write
-     failure (OUTPUT_WRITE_FAILED) or offline payment-generation error
+     failure (OUTPUT_WRITE_FAILED, including facilitator / chain-check --out)
+     or offline payment-generation error
 
 SCOPE
   scan/mock/check-manifest/check-catalog/rules are offline and never broadcast
@@ -436,9 +441,30 @@ facilitator advertises x402 v2 exact support for the Kite networks:
   FAC-007  signers metadata covers EVM (warn only)
 
   --url <url>              facilitator base URL (default: ${DEFAULT_FACILITATOR_URL})
-  --format human|json
+  --format human|json|sarif  human report (default), machine-readable JSON or
+                           SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout (stdout
+                           is empty; write failure OUTPUT_WRITE_FAILED, exit 2)
   --timeout <ms>
   --config <file>
+
+SARIF 2.1.0 (--format sarif):
+  - automationDetails.id is "x402-doctor/facilitator". driver.rules always
+    lists FAC-001..FAC-007: FAC-007 is warn only (default level "warning"),
+    the other six can fail (default level "error").
+  - results contains only non-pass findings (fail -> "error", warn ->
+    "warning"; pass findings are omitted). message.text carries the Chinese
+    title, explanation and an evidence digest. artifactLocation.uri is the
+    probed /supported URL (region.startLine: 1). properties carries ruleId,
+    title, status, httpStatus, targetUrl and evidence.
+  - partialFingerprints["x402Doctor/v1"] hashes ruleId + status only (stable
+    across runs; no timestamps or messages).
+
+Exit codes: 0 no failed FAC check (warnings allowed), 1 at least one FAC-*
+fail, 2 usage / invalid URL (INVALID_URL) / transport error (FETCH_FAILED) /
+config error / output write error (OUTPUT_WRITE_FAILED). With --format
+json|sarif, operational errors are printed to stdout as
+{"error":{"code","message"}} (exit 2); usage errors go to stderr.
 
 This command never calls /verify or /settle, never signs or broadcasts a
 payment, and proves nothing about on-chain settlement.
@@ -447,6 +473,7 @@ Examples:
   x402-doctor facilitator
   x402-doctor facilitator --url ${DEFAULT_FACILITATOR_URL} --format json
   x402-doctor facilitator --url http://127.0.0.1:4020
+  x402-doctor facilitator --url ${DEFAULT_FACILITATOR_URL} --format sarif --out x402-facilitator.sarif
 `;
 
 const CHAIN_CHECK_HELP = `x402-doctor chain-check [options]
@@ -491,9 +518,36 @@ settlement token contract:
                            error on the primary RPC still exits 2 (FETCH_FAILED);
                            a failing secondary RPC is recorded in its rpcs[] entry
                            (error) and fails CHAIN-010 (exit 1) without aborting.
-  --format human|json      human report (default) or machine-readable JSON
+  --format human|json|sarif  human report (default), machine-readable JSON or
+                           SARIF 2.1.0
+  --out <file>             write the report to <file> instead of stdout (stdout
+                           is empty; write failure OUTPUT_WRITE_FAILED, exit 2)
   --timeout <ms>           per-request timeout (default 8000)
   --config <file>          JSON config overrides (chains, ...)
+
+SARIF 2.1.0 (--format sarif):
+  - automationDetails.id is "x402-doctor/chain-check". driver.rules always
+    lists CHAIN-001..CHAIN-010. CHAIN-007 (symbol) is warn only -> default
+    level "warning". CHAIN-004 (version) and CHAIN-009 (EIP-1967 slot) can
+    both warn and fail, so their default level is "error" and each result's
+    level follows the finding (fail -> "error", warn -> "warning"); all other
+    rules default to "error".
+  - results contains only non-pass findings (pass findings are omitted).
+    artifactLocation.uri is the primary RPC URL (report.target.rpcUrl,
+    region.startLine: 1). In a multi-RPC run a non-pass CHAIN-010 finding is
+    emitted as a result too, with crossCheck { rpcCount, comparedFields,
+    discrepancies, verdict } in properties. message.text carries the Chinese
+    title, explanation and an evidence digest; properties carries ruleId,
+    title, status, network, label, chainId, asset, rpcUrl and evidence.
+  - partialFingerprints["x402Doctor/v1"] hashes ruleId + status only (stable
+    across runs; no timestamps, messages or RPC hosts).
+
+Exit codes: 0 no failed CHAIN check (warnings allowed), 1 at least one
+CHAIN-* fail (including a CHAIN-010 cross-check failure), 2 usage / invalid
+RPC URL (INVALID_RPC_URL) / config error / primary RPC transport failure
+(FETCH_FAILED) / output write error (OUTPUT_WRITE_FAILED). With --format
+json|sarif, operational errors are printed to stdout as
+{"error":{"code","message"}} (exit 2); usage errors go to stderr.
 
 This command only sends eth_chainId, eth_call (latest), eth_getCode and
 eth_getStorageAt (latest) toward the token contract / its EIP-1967
@@ -507,6 +561,7 @@ Examples:
   x402-doctor chain-check --network mainnet --format json
   x402-doctor chain-check --network testnet --rpc http://127.0.0.1:8545
   x402-doctor chain-check --rpc https://rpc-a.example --rpc https://rpc-b.example
+  x402-doctor chain-check --network testnet --format sarif --out x402-chain.sarif
 `;
 
 function parseArgs(
@@ -968,8 +1023,23 @@ function runCheckManifest(args: string[]): number {
   }
 }
 
+function writeReportOutput(output: string, outPath: string | undefined): void {
+  if (outPath !== undefined) {
+    try {
+      writeFileSync(outPath, output, 'utf8');
+    } catch (error) {
+      throw new DoctorOperationalError(
+        'OUTPUT_WRITE_FAILED',
+        `could not write report to ${outPath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  } else {
+    process.stdout.write(output);
+  }
+}
+
 async function runFacilitator(args: string[]): Promise<number> {
-  const parsed = parseArgs(args, ['format', 'timeout', 'url', 'config'], ['help']);
+  const parsed = parseArgs(args, ['format', 'timeout', 'url', 'config', 'out'], ['help']);
   if (parsed.flags.has('help')) {
     process.stdout.write(FACILITATOR_HELP);
     return 0;
@@ -977,7 +1047,7 @@ async function runFacilitator(args: string[]): Promise<number> {
   if (parsed.positionals.length !== 0) {
     throw new CliUsageError('facilitator takes no positional arguments');
   }
-  const format = parseFormat(parsed.values.format);
+  const format = parseFormatWithSarif(parsed.values.format);
   const timeoutMs = parseIntOption(parsed.values.timeout, 'timeout', 8000, 1, 600_000);
   try {
     const config = parsed.values.config ? loadConfigFile(parsed.values.config) : DEFAULT_CONFIG;
@@ -986,11 +1056,15 @@ async function runFacilitator(args: string[]): Promise<number> {
       timeoutMs,
       config,
     });
-    if (format === 'json') {
-      process.stdout.write(`${formatFacilitatorJsonReport(report)}\n`);
+    let output: string;
+    if (format === 'sarif') {
+      output = `${formatSarifLog(buildFacilitatorSarif(report))}\n`;
+    } else if (format === 'json') {
+      output = `${formatFacilitatorJsonReport(report)}\n`;
     } else {
-      process.stdout.write(formatFacilitatorHumanReport(report));
+      output = formatFacilitatorHumanReport(report);
     }
+    writeReportOutput(output, parsed.values.out);
     return report.summary.fail > 0 ? 1 : 0;
   } catch (error) {
     if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);
@@ -1001,7 +1075,7 @@ async function runFacilitator(args: string[]): Promise<number> {
 async function runChainCheck(args: string[]): Promise<number> {
   const parsed = parseArgs(
     args,
-    ['format', 'timeout', 'network', 'rpc', 'config'],
+    ['format', 'timeout', 'network', 'rpc', 'config', 'out'],
     ['help'],
     ['rpc'],
   );
@@ -1012,7 +1086,7 @@ async function runChainCheck(args: string[]): Promise<number> {
   if (parsed.positionals.length !== 0) {
     throw new CliUsageError('chain-check takes no positional arguments');
   }
-  const format = parseFormat(parsed.values.format);
+  const format = parseFormatWithSarif(parsed.values.format);
   const timeoutMs = parseIntOption(parsed.values.timeout, 'timeout', 8000, 1, 600_000);
   const network = parseNetworkOption(parsed.values.network) ?? DEFAULT_CHAIN_CHECK_NETWORK;
   try {
@@ -1025,11 +1099,15 @@ async function runChainCheck(args: string[]): Promise<number> {
       timeoutMs,
       config,
     });
-    if (format === 'json') {
-      process.stdout.write(`${formatChainJsonReport(report)}\n`);
+    let output: string;
+    if (format === 'sarif') {
+      output = `${formatSarifLog(buildChainCheckSarif(report))}\n`;
+    } else if (format === 'json') {
+      output = `${formatChainJsonReport(report)}\n`;
     } else {
-      process.stdout.write(formatChainHumanReport(report));
+      output = formatChainHumanReport(report);
     }
+    writeReportOutput(output, parsed.values.out);
     return report.summary.fail > 0 ? 1 : 0;
   } catch (error) {
     if (error instanceof DoctorOperationalError) return emitOperationalError(error, format);

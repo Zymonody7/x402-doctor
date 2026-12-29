@@ -17,13 +17,22 @@
  * failures already carry a `LIVE-001` fail finding, so they appear as a
  * `LIVE-001` error result. `artifactLocation.uri` points at the manifest
  * (`region.startLine: 1`), like `scan-manifest` and `check-catalog`.
+ *
+ * `facilitator --format sarif` always lists the fixed `FAC-001`..`FAC-007`
+ * catalog (`FAC-007` warn-only -> "warning") and points at the probed
+ * `/supported` URL. `chain-check --format sarif` always lists the fixed
+ * `CHAIN-001`..`CHAIN-010` catalog (`CHAIN-007` warn-only -> "warning";
+ * `CHAIN-004`/`CHAIN-009` can fail or warn, so their result level follows the
+ * finding) and points at the primary RPC URL.
  */
+import type { ChainCheckReport } from './chain-check.ts';
 import { keccak256Hex } from './crypto/keccak.ts';
 import {
   catalogIssueBaselineStates,
   type CatalogBaselineState,
   type CatalogReport,
 } from './check-catalog.ts';
+import type { FacilitatorCheckReport } from './facilitator-check.ts';
 import { RULE_DEFINITIONS, type RuleDefinition, type RuleFinding } from './rules.ts';
 import {
   manifestIssueBaselineStates,
@@ -341,6 +350,302 @@ export const LIVE_SARIF_RULES: readonly SarifRule[] = LIVE_RULE_DEFINITIONS.map(
     ...(LIVE_WARN_ONLY_RULE_IDS.has(definition.id) ? { warnOnly: true } : {}),
   },
 }));
+
+/**
+ * Rule metadata for `facilitator --format sarif`, derived from the fixed
+ * `FAC-001`..`FAC-007` catalog in `src/facilitator-check.ts`.
+ *
+ * `FAC-007` (signers metadata covers EVM) is warn-only, so its advertised
+ * default SARIF level is "warning"; `FAC-001`..`FAC-006` can fail and keep
+ * the "error" default. All seven rules are always listed in `driver.rules`.
+ */
+const FAC_WARN_ONLY_RULE_IDS = new Set(['FAC-007']);
+
+const FAC_RULE_META: ReadonlyArray<{ id: string; title: string; summary: string }> = [
+  {
+    id: 'FAC-001',
+    title: '/supported 端点可访问',
+    summary:
+      'A single read-only GET <facilitator>/supported returns HTTP 200 with a JSON object.',
+  },
+  {
+    id: 'FAC-002',
+    title: '/supported 响应是 JSON 对象',
+    summary: 'The /supported response body parses as a JSON object (not an array, string or empty body).',
+  },
+  {
+    id: 'FAC-003',
+    title: 'kinds 数组结构合法',
+    summary:
+      'The kinds array is present and every entry has an integer x402Version, a non-empty scheme and a non-empty network.',
+  },
+  {
+    id: 'FAC-004',
+    title: 'Kite 主网 eip155:2366 已声明为 x402 v2 exact',
+    summary: 'The facilitator advertises eip155:2366 with x402Version 2 and a configured scheme (default exact).',
+  },
+  {
+    id: 'FAC-005',
+    title: 'Kite 测试网 eip155:2368 已声明为 x402 v2 exact',
+    summary: 'The facilitator advertises eip155:2368 with x402Version 2 and a configured scheme (default exact).',
+  },
+  {
+    id: 'FAC-006',
+    title: '不存在版本或 scheme 不受支持的 Kite 条款',
+    summary: 'No Kite kind entry uses an unsupported x402Version or a scheme outside the configured schemes.',
+  },
+  {
+    id: 'FAC-007',
+    title: 'signers 元数据覆盖 EVM 链',
+    summary:
+      'The signers metadata lists eip155:* or a concrete Kite network signer address. Informational warning only; never fails.',
+  },
+];
+
+export const FAC_SARIF_RULES: readonly SarifRule[] = FAC_RULE_META.map((meta) => ({
+  id: meta.id,
+  name: meta.id,
+  shortDescription: { text: meta.title },
+  fullDescription: { text: meta.summary },
+  helpUri: SARIF_HELP_URI,
+  defaultConfiguration: {
+    level: FAC_WARN_ONLY_RULE_IDS.has(meta.id) ? 'warning' : 'error',
+  },
+  properties: {
+    group: 'facilitator',
+    when: 'get-supported',
+    title: meta.title,
+    ...(FAC_WARN_ONLY_RULE_IDS.has(meta.id) ? { warnOnly: true } : {}),
+  },
+}));
+
+/**
+ * Rule metadata for `chain-check --format sarif`, derived from the fixed
+ * `CHAIN-001`..`CHAIN-010` catalog in `src/chain-check.ts`.
+ *
+ * Only `CHAIN-007` (symbol) is warn-only, so its advertised default SARIF
+ * level is "warning". `CHAIN-004` (version) and `CHAIN-009` (EIP-1967 slot)
+ * can both fail and warn depending on the branch, so their default level is
+ * "error" and each result's level follows the finding status (fail -> error,
+ * warn -> warning). Every other rule can fail and keeps the "error" default.
+ * All ten rules are always listed in `driver.rules`.
+ */
+const CHAIN_WARN_ONLY_RULE_IDS = new Set(['CHAIN-007']);
+
+const CHAIN_RULE_META: ReadonlyArray<{ id: string; title: string; summary: string }> = [
+  {
+    id: 'CHAIN-001',
+    title: 'RPC 可达且 eth_chainId 返回合法 JSON-RPC 结果',
+    summary: 'The configured RPC is reachable and eth_chainId returns a valid JSON-RPC 2.0 result.',
+  },
+  {
+    id: 'CHAIN-002',
+    title: 'eth_chainId 与配置的 Kite 网络一致',
+    summary: 'The eth_chainId value matches the configured Kite chain ID (2368 testnet / 2366 mainnet).',
+  },
+  {
+    id: 'CHAIN-003',
+    title: 'token name() 与配置的 EIP-712 name 一致',
+    summary: 'The asset contract name() matches the configured EIP-712 domain name.',
+  },
+  {
+    id: 'CHAIN-004',
+    title: 'token version() 与配置的 EIP-712 version 一致',
+    summary:
+      'The asset contract version() matches the configured EIP-712 version. A reverting or empty version() is a warning (the authoritative check is CHAIN-006 DOMAIN_SEPARATOR); other call/decode/mismatch failures are errors.',
+  },
+  {
+    id: 'CHAIN-005',
+    title: 'token decimals() 与配置一致',
+    summary: 'The asset contract decimals() matches the configured decimals.',
+  },
+  {
+    id: 'CHAIN-006',
+    title: '链上 DOMAIN_SEPARATOR() 与本地 EIP-712 计算一致',
+    summary:
+      'The on-chain DOMAIN_SEPARATOR() equals the locally computed EIP-712 domain separator for name/version/chainId/verifyingContract=asset.',
+  },
+  {
+    id: 'CHAIN-007',
+    title: 'token symbol() 与配置一致（仅提示）',
+    summary:
+      'The asset contract symbol() matches the configured symbol. Informational warning only; never fails.',
+  },
+  {
+    id: 'CHAIN-008',
+    title: '资产地址存在合约代码（eth_getCode）',
+    summary: 'eth_getCode(asset) returns non-empty bytecode.',
+  },
+  {
+    id: 'CHAIN-009',
+    title: 'EIP-1967 代理实现槽检查（eth_getStorageAt）',
+    summary:
+      'The EIP-1967 implementation slot is read. A zero slot passes (not a proxy); a non-zero slot must point at an implementation address with bytecode; a failed slot read is a warning, invalid slot values are errors.',
+  },
+  {
+    id: 'CHAIN-010',
+    title: '多 RPC 交叉验证：各 RPC 返回的只读链上结果一致',
+    summary:
+      'With two or more --rpc URLs, compares chainId, name, version (when available), decimals, symbol, DOMAIN_SEPARATOR, asset code presence + Keccak-256 code hash and EIP-1967 proxy state across RPCs. Any discrepancy or failed RPC fails the check.',
+  },
+];
+
+export const CHAIN_SARIF_RULES: readonly SarifRule[] = CHAIN_RULE_META.map((meta) => ({
+  id: meta.id,
+  name: meta.id,
+  shortDescription: { text: meta.title },
+  fullDescription: { text: meta.summary },
+  helpUri: SARIF_HELP_URI,
+  defaultConfiguration: {
+    level: CHAIN_WARN_ONLY_RULE_IDS.has(meta.id) ? 'warning' : 'error',
+  },
+  properties: {
+    group: 'chain',
+    when: 'read-only-rpc',
+    title: meta.title,
+    ...(CHAIN_WARN_ONLY_RULE_IDS.has(meta.id) ? { warnOnly: true } : {}),
+  },
+}));
+
+/**
+ * Short, deterministic evidence digest for SARIF `message.text`. The full
+ * evidence object stays in `properties.evidence`; both never contain request
+ * credentials, raw response bodies or full bytecode.
+ */
+function evidenceDigest(evidence: Record<string, unknown>, maxLength = 220): string {
+  const text = stableStringify(evidence);
+  return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
+}
+
+function sarifFindingMessage(
+  title: string,
+  message: string,
+  evidence: Record<string, unknown>,
+): string {
+  return `${title}：${message}（证据：${evidenceDigest(evidence)}）`;
+}
+
+/**
+ * Build a SARIF 2.1.0 log for a `facilitator` report.
+ *
+ * - `driver.rules` always contains FAC-001..FAC-007 (FAC_SARIF_RULES order);
+ *   FAC-007 defaults to "warning", the rest to "error".
+ * - `results` contains every warn/fail finding (pass findings produce no
+ *   result): fail -> "error", warn -> "warning".
+ * - Every result points at the probed /supported URL
+ *   (`toSarifUri(report.target.supportedUrl)`, `region.startLine: 1`) with
+ *   ruleId/title/status/httpStatus/targetUrl/evidence in `properties`.
+ * - `partialFingerprints["x402Doctor/v1"]` hashes ruleId + status (no
+ *   timestamps, messages or ports), so it is stable across runs.
+ */
+export function buildFacilitatorSarif(report: FacilitatorCheckReport): SarifLog {
+  const uri = toSarifUri(report.target.supportedUrl);
+  const usedRuleIds = new Set<string>(FAC_SARIF_RULES.map((rule) => rule.id));
+  const results: SarifResult[] = [];
+
+  for (const finding of report.findings) {
+    if (finding.status === 'pass') continue;
+    results.push({
+      ruleId: finding.id,
+      level: levelForStatus(finding.status),
+      message: {
+        text: sarifFindingMessage(finding.title, finding.message, finding.evidence),
+      },
+      locations: locationForUri(uri),
+      properties: {
+        ruleId: finding.id,
+        title: finding.title,
+        status: finding.status,
+        httpStatus: report.http.status,
+        targetUrl: report.target.supportedUrl,
+        evidence: finding.evidence,
+      },
+      partialFingerprints: {
+        [SARIF_FINGERPRINT_KEY]: sarifFingerprint({
+          ruleId: finding.id,
+          status: finding.status,
+        }),
+      },
+    });
+  }
+
+  const artifacts = results.length > 0 ? [{ location: { uri } }] : undefined;
+  return finalizeLog(
+    'x402-doctor/facilitator',
+    usedRuleIds,
+    results,
+    artifacts,
+    FAC_SARIF_RULES,
+  );
+}
+
+/**
+ * Build a SARIF 2.1.0 log for a `chain-check` report.
+ *
+ * - `driver.rules` always contains CHAIN-001..CHAIN-010 (CHAIN_SARIF_RULES
+ *   order); CHAIN-007 defaults to "warning", the rest to "error".
+ * - `results` contains every warn/fail finding (pass findings produce no
+ *   result): fail -> "error", warn -> "warning". In a multi-RPC run a
+ *   non-pass CHAIN-010 finding is included too, with the crossCheck
+ *   details (rpcCount/comparedFields/discrepancies/verdict) in `properties`.
+ * - Every result points at the primary RPC URL (`toSarifUri(report.target.rpcUrl)`,
+ *   `region.startLine: 1`), with ruleId/title/status/network/chainId/asset/
+ *   rpcUrl/evidence in `properties`.
+ * - `partialFingerprints["x402Doctor/v1"]` hashes ruleId + status (no
+ *   timestamps, messages or RPC hosts), so it is stable across runs.
+ */
+export function buildChainCheckSarif(report: ChainCheckReport): SarifLog {
+  const uri = toSarifUri(report.target.rpcUrl);
+  const usedRuleIds = new Set<string>(CHAIN_SARIF_RULES.map((rule) => rule.id));
+  const results: SarifResult[] = [];
+
+  for (const finding of report.findings) {
+    if (finding.status === 'pass') continue;
+    const properties: Record<string, unknown> = {
+      ruleId: finding.id,
+      title: finding.title,
+      status: finding.status,
+      network: report.target.network,
+      label: report.target.label,
+      chainId: report.target.chainId,
+      asset: report.target.asset,
+      rpcUrl: report.target.rpcUrl,
+      evidence: finding.evidence,
+    };
+    if (finding.id === 'CHAIN-010' && report.crossCheck !== null) {
+      properties.crossCheck = {
+        rpcCount: report.crossCheck.rpcCount,
+        comparedFields: report.crossCheck.comparedFields,
+        discrepancies: report.crossCheck.discrepancies,
+        verdict: report.crossCheck.verdict,
+      };
+    }
+    results.push({
+      ruleId: finding.id,
+      level: levelForStatus(finding.status),
+      message: {
+        text: sarifFindingMessage(finding.title, finding.message, finding.evidence),
+      },
+      locations: locationForUri(uri),
+      properties,
+      partialFingerprints: {
+        [SARIF_FINGERPRINT_KEY]: sarifFingerprint({
+          ruleId: finding.id,
+          status: finding.status,
+        }),
+      },
+    });
+  }
+
+  const artifacts = results.length > 0 ? [{ location: { uri } }] : undefined;
+  return finalizeLog(
+    'x402-doctor/chain-check',
+    usedRuleIds,
+    results,
+    artifacts,
+    CHAIN_SARIF_RULES,
+  );
+}
 
 /**
  * Build a SARIF 2.1.0 log for a `verify-manifest` report.
