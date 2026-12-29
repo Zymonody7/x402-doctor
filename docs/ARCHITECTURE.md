@@ -21,16 +21,16 @@
 | `src/payment.ts` | `X402Signer` 接口、内置私钥 signer、`generatePayment`（v1/v2）、`decodePaymentPayload`、`extractCredentialFingerprints`。 |
 | `src/facilitator.ts` | 无状态的 `verifyExactEvmPayment`（v2）：requirements/payload 校验、EIP-712 验签、时间窗、重放；v1 适配器 `verifyExactEvmPaymentV1`（校验 v1 信封与短网络别名后复用 v2 校验）；`mockTransactionHash`。 |
 | `src/mock.ts` | `Bun.serve` 本地服务器：facilitator（`/verify` `/settle` 同时接受 v2 与适配后的 v1 载荷）、clean/leaky/sloppy/broken v2 卖方、**v1 卖方 `/v1/weather-v1`**（402 JSON body challenge、`X-Payment`、`X-PAYMENT-RESPONSE`，上游请求剥离客户端凭证）、mock 上游、观测与重置；持有共享 `MockState`。clean/v1/leaky 的 402 响应带 `Cache-Control: no-store`、`Access-Control-Allow-Origin: *` 与显式 Expose-Headers；付费 200 响应重复同样的合规头（v1 另含 `X-PAYMENT-RESPONSE`）；`/v1/sloppy` 的 402 与付费 200 都故意带 `public, max-age=60` 且缺少 Expose-Headers。 |
-| `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化。 |
-| `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult`（本地 Keccak-256 计算完整字节码 `assetCodeHash`，不把完整字节码写入报告）/ `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、内部 `runSingleRpcCheck`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）、`checkChain`（单 RPC 或 `rpcUrls` 多 RPC：顺序执行各 RPC、组装 `crossCheck{rpcCount, rpcs[], comparedFields, discrepancies[], verdict}`、纯函数 `evaluateCrossCheck` 与 `CHAIN-010`）与人类/JSON 报告格式化（多 RPC 时 human 输出新增「交叉验证」段）；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。 |
+| `src/facilitator-check.ts` | 只读 live `/supported` 检查：`resolveSupportedUrl`、纯函数 `evaluateSupportedDocument`（`FAC-001`..`FAC-007`）、`checkFacilitatorSupported`（单次 GET，可注入 fetch）与人类/JSON 报告格式化；SARIF 规则元数据与生成在 `src/sarif.ts`（`FAC_SARIF_RULES` / `buildFacilitatorSarif`）。 |
+| `src/chain-check.ts` | 只读链上核验：`resolveChainCheckNetwork` / `resolveRpcUrl`、零依赖 ABI 解码（`decodeAbiString` / `decodeAbiBytes32` / `decodeAbiUint` / `parseHexQuantity`）、`parseCodeResult`（本地 Keccak-256 计算完整字节码 `assetCodeHash`，不把完整字节码写入报告）/ `parseEip1967ImplementationSlot`、EIP-1967 实现槽常量（`EIP1967_IMPLEMENTATION_SLOT` = `keccak256("eip1967.proxy.implementation") - 1`）、统一 JSON-RPC 2.0 调用辅助（仅只读方法 `eth_chainId` / `eth_call` / `eth_getCode` / `eth_getStorageAt`，共享 fetch/超时/body 上限/信封校验）、内部 `runSingleRpcCheck`（`CHAIN-001`..`CHAIN-009`，可注入 fetch）、`checkChain`（单 RPC 或 `rpcUrls` 多 RPC：顺序执行各 RPC、组装 `crossCheck{rpcCount, rpcs[], comparedFields, discrepancies[], verdict}`、纯函数 `evaluateCrossCheck` 与 `CHAIN-010`）与人类/JSON 报告格式化（多 RPC 时 human 输出新增「交叉验证」段）；本地用 `src/crypto/eip712.ts` 计算期望 `DOMAIN_SEPARATOR`。SARIF 规则元数据与生成在 `src/sarif.ts`（`CHAIN_SARIF_RULES` / `buildChainCheckSarif`）。 |
 | `src/scanner.ts` | 未支付请求 → 解析 → 可选支付回放（按版本选 `PAYMENT-SIGNATURE`/`X-Payment` 与 `PAYMENT-RESPONSE`/`X-PAYMENT-RESPONSE`；v1 短网络名归一化为 CAIP-2）→ 回显检测 → 分别从 402 与付费响应提取三个非敏感头（`pickResponseHeaders`）→ 规则评估（含 020/021 `notEvaluated` 原因）→ 组装 `ScanReport`；限时、body 上限、`redirect: manual`。 |
 | `src/scan-manifest.ts` | manifest 批量扫描：`buildEndpointUrl`（base_url + path + `{name}`/`:name` 占位符替换 + 原始类型 query）、`planEndpointTargets`、`normalizeBaseUrlOverride`（导出供 `verify-manifest` 复用）、`mapWithConcurrency`、`scanManifest`（校验 → 逐端点 `scanUrl` 未支付 → 汇总；端点错误隔离；`--base-url` 覆盖）与 human/JSON 报告格式化；基线对比：`manifestFindingKey`/`manifestEndpointErrorKey` 稳定 key、`collectManifestIssues`（仅 warn/fail findings 与端点 error；pass/skipped 不参与）、`compareManifestIssues` 多重集合分类、`computeManifestComparison`、`manifestIssueBaselineStates`（供 SARIF 使用）、`loadScanManifestBaselineReport`（结构校验 → `BASELINE_READ_FAILED`/`BASELINE_INVALID`）、`failOnNew` 缺少基线 → `BASELINE_REQUIRED`。 |
 | `src/verify-manifest.ts` | manifest 声明 vs 实际 402 challenge 核验：`LIVE_RULE_DEFINITIONS` 与 `LiveRuleId` 类型（`LIVE-001`..`LIVE-005`，独立于 `X402-*`）、纯函数 `evaluateLiveChecks`（LIVE-001 可解析 402 challenge；LIVE-002 `pay_to`；LIVE-003 `network`；LIVE-004 `price_usd` 与 `amount / 10^decimals` 精确十进制比较；LIVE-005 `--base-url` 覆盖提示）、`liveRequestErrorFinding`、`toLiveObservation`、`normalizeDecimalString`、`verifyManifest`（复用 `parseManifestFile`、`planEndpointTargets`、`mapWithConcurrency` 与 `scanUrl` 未支付路径，组装 `VerifyManifestReport`：`target`/`scope`/`options`/`endpoints`/`skipped`/`summary`/`notEvaluated`）与 human/JSON 报告格式化；SARIF 规则元数据与生成在 `src/sarif.ts`（`LIVE_SARIF_RULES` 直接派生自 `LIVE_RULE_DEFINITIONS`）。 |
 | `src/check-catalog.ts` | 目录级 manifest 批量校验：`isCatalogManifestName`（仅 `service.yaml` / `*.service.yaml`）、递归发现（跳过 `.git`/`node_modules`、按相对路径字典序稳定排序）、逐文件 `parseManifestFile`、目录级 findings（`CATALOG-DUPLICATE-NAME` error；`CATALOG-NAME-PATH-MISMATCH` 启发式 warning）、基线对比（`loadBaselineReport` 校验 JSON 报告 → `BASELINE_READ_FAILED`/`BASELINE_INVALID`；`manifestIssueKey`/`catalogFindingKey` 稳定 key；`collectCatalogIssues`；`compareCatalogIssues` 多重集合分类；`computeCatalogComparison`；`catalogIssueBaselineStates` 供 SARIF 使用）、`checkCatalog` 报告与 human/JSON 格式化；纯本地离线，无网络请求。 |
-| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif` / `buildVerifyManifestSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据；`verify-manifest` 的 `LIVE_SARIF_RULES` 始终列出 `LIVE-001`..`LIVE-005`）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021`、`CATALOG-NAME-PATH-MISMATCH` 与 `LIVE-005` 的 `defaultConfiguration.level` 为 warning，其余为 error）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`、`scan-manifest --baseline` 与 `check-catalog --baseline` 时的 `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 项不输出为 result；`scan-manifest` 的 run properties 额外含 `newFails`/`newWarns`/`resolvedFails`/`resolvedWarns`/`newErrors`/`resolvedErrors`）。 |
+| `src/sarif.ts` | SARIF 2.1.0 生成：`buildManifestScanSarif` / `buildScanSarif` / `buildCatalogSarif` / `buildVerifyManifestSarif` / `buildFacilitatorSarif` / `buildChainCheckSarif`、规则目录映射（仅实际出现的 `X402-001`..`X402-021` + 合成 `X402-NET` + manifest 校验 `MF-*` 与目录级 `CATALOG-*` 规则元数据；`verify-manifest` 的 `LIVE_SARIF_RULES` 始终列出 `LIVE-001`..`LIVE-005`；`facilitator` 的 `FAC_SARIF_RULES` 始终列出 `FAC-001`..`FAC-007`；`chain-check` 的 `CHAIN_SARIF_RULES` 始终列出 `CHAIN-001`..`CHAIN-010`）、level 映射（fail→error / warn→warning；warn-only 的 `X402-018..021`、`CATALOG-NAME-PATH-MISMATCH`、`LIVE-005`、`FAC-007` 与 `CHAIN-007` 的 `defaultConfiguration.level` 为 warning，其余为 error；`CHAIN-004`/`CHAIN-009` 可 fail 也可 warn，默认 error 而 result 级别随 finding 状态）、URI 规范化（`toSarifUri`）、稳定 `partialFingerprints`（`FAC-*`/`CHAIN-*` 仅哈希 `ruleId + status`）、`message.text` 的证据摘要（最多 220 字符 + `…`，完整 evidence 在 `properties.evidence`）、`scan-manifest --baseline` 与 `check-catalog --baseline` 时的 `baselineState` 与 `runs[0].properties["x402Doctor/baseline"]`（fixed 项不输出为 result；`scan-manifest` 的 run properties 额外含 `newFails`/`newWarns`/`resolvedFails`/`resolvedWarns`/`newErrors`/`resolvedErrors`）；多 RPC 的 `CHAIN-010` result 在 `properties.crossCheck` 携带 `{ rpcCount, comparedFields, discrepancies, verdict }`。 |
 | `src/report.ts` | `formatHumanReport` / `formatJsonReport`。 |
 | `src/manifest.ts` | `service.yaml` 核心 schema 校验（`checkManifestText/File`）；`parseManifestText/File` 额外返回类型化 `ParsedManifest`（`base_url`、`endpoints[]`、`example_request`）供 `scan-manifest` / `verify-manifest` / `check-catalog` 复用；使用 `Bun.YAML.parse`。 |
-| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`verify-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF）、`--out` 文件输出（`scan-manifest`、`check-catalog` 与 `verify-manifest`；stdout 为空，写失败 `OUTPUT_WRITE_FAILED` exit 2）、`--baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
+| `src/cli.ts` | 参数解析、命令分发（`scan`/`mock`/`check-manifest`/`check-catalog`/`scan-manifest`/`verify-manifest`/`facilitator`/`chain-check`/`rules`）、输出格式（human/JSON/SARIF；`facilitator`/`chain-check` 的 `--format sarif` + `--out` 共用 `writeReportOutput`）、`--out` 文件输出（`scan-manifest`、`check-catalog`、`verify-manifest`、`facilitator` 与 `chain-check`；stdout 为空，写失败 `OUTPUT_WRITE_FAILED` exit 2）、`--baseline`/`--fail-on-new` 退出码语义与 JSON 错误输出。 |
 | `src/crypto/keccak.ts` | 原版 Keccak-256（rate 136，padding `0x01..0x80`）。 |
 | `src/crypto/secp256k1.ts` | secp256k1 Jacobian 点运算、RFC 6979、low-S、签名解析/恢复。 |
 | `src/crypto/eip712.ts` | `EIP712Domain` 与 `TransferWithAuthorization` 编码/摘要。 |
@@ -280,17 +280,29 @@ verifyManifest({ file, timeoutMs, config, fetchImpl, baseUrlOverride })
 
 ```
 buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(report) / buildVerifyManifestSarif(report)
+  / buildFacilitatorSarif(report) / buildChainCheckSarif(report)
   ├─ 顶层 {$schema: json.schemastore.org/sarif-2.1.0.json, version: "2.1.0", runs: [run]}
   ├─ driver { name, version, informationUri, rules[] }
   │     └─ 仅包含结果中出现的 X402 规则（按 RULE_DEFINITIONS 顺序）+ 可选合成 X402-NET
   │        + check-catalog 的 MF-*（MANIFEST_SARIF_RULES 顺序）与 CATALOG-*（CATALOG_SARIF_RULES 顺序）
   │        + verify-manifest 始终包含 LIVE_SARIF_RULES（LIVE-001..LIVE-005，按 LIVE_RULE_DEFINITIONS 顺序；
   │          LIVE-005 defaultConfiguration.level = "warning" 且 properties.warnOnly = true，其余 "error"）
+  │        + facilitator 始终包含 FAC_SARIF_RULES（FAC-001..FAC-007；FAC-007 defaultConfiguration.level = "warning"
+  │          且 properties.warnOnly = true，其余 "error"；properties = { group: "facilitator", when: "get-supported", title }）
+  │        + chain-check 始终包含 CHAIN_SARIF_RULES（CHAIN-001..CHAIN-010；仅 CHAIN-007 默认 "warning" 且 warnOnly = true；
+  │          CHAIN-004 与 CHAIN-009 既可 fail 也可 warn → 默认 "error"，result 级别按 finding 状态映射；其余 "error"；
+  │          properties = { group: "chain", when: "read-only-rpc", title }）
   ├─ results[]
   │     ├─ finding.status === "fail" → level "error"；"warn" → "warning"；pass 不输出
   │     ├─ scan-manifest 位置：artifactLocation.uri = toSarifUri(manifest.file)，startLine 1
   │     ├─ verify-manifest 位置：artifactLocation.uri = toSarifUri(target.manifestFile)，startLine 1；
   │     │     skipped 端点无 finding 因而不产生 result；pass 不输出；端点 error 的 LIVE-001 fail finding 输出为 LIVE-001 error result
+  │     ├─ facilitator 位置：artifactLocation.uri = toSarifUri(target.supportedUrl)（探测的 /supported URL），startLine 1；
+  │     │     results 只含非 pass finding；properties = { ruleId, title, status, httpStatus, targetUrl, evidence }
+  │     ├─ chain-check 位置：artifactLocation.uri = toSarifUri(target.rpcUrl)（主 RPC URL），startLine 1；
+  │     │     results 只含非 pass finding（单 RPC 时 CHAIN-010 在 notEvaluated 因而不产生 result；多 RPC 时非 pass 的
+  │     │     CHAIN-010 也会输出，properties 另有 crossCheck = { rpcCount, comparedFields, discrepancies, verdict }）；
+  │     │     properties = { ruleId, title, status, network, label, chainId, asset, rpcUrl, evidence }
   │     ├─ scan 位置：artifactLocation.uri = target URL
   │     ├─ check-catalog：每条 manifest error/warning 一个 result（startLine 1，uri = 相对 manifest 路径），
   │     │    重复 name 一条 result（指向首个文件，properties.files 列出全部），目录名不一致一条 warning result
@@ -298,13 +310,15 @@ buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(repo
   │     │    规范顺序消费 comparison.new 计数：前 total-new 次 unchanged，其余 new）；fixed 不生成 result
   │     ├─ scan-manifest --baseline：每条 result 加 baselineState（"new"|"unchanged"，按 collectManifestIssues
   │     │    规范顺序消费 comparison.new 计数：前 total-new 次 unchanged，其余 new，含 X402-NET 结果）；fixed 不生成 result
+  │     ├─ message.text：中文 title + 说明 + 证据摘要（FAC/CHAIN 为 stableStringify(evidence) 截断到 220 字符 + "…"）
   │     ├─ properties：端点 index/method/path/url、httpStatus、title、status、evidence（verify-manifest 另有 reason、
-  │     │    端点 error 时 error{code,message}；catalog 为 file/code/path/name/files）
+  │     │    端点 error 时 error{code,message}；catalog 为 file/code/path/name/files；facilitator/chain-check 见上）
   │     └─ partialFingerprints["x402Doctor/v1"] = keccak256(stableStringify(...)).slice(0,34)
   │           verify-manifest 哈希输入 = { ruleId, method, path(manifest 原始 path), status, reason(evidence.reason) }
   │           （不含 message 与解析后 URL，换 --base-url 主机/端口仍稳定）
+  │           facilitator/chain-check 哈希输入 = { ruleId, status }（不含时间戳、message、主机/端口）
   ├─ endpoint.status === "error" → X402-NET result（仅 scan-manifest；level error，properties.error）
-  ├─ 有结果时 artifacts 列出对应 artifact URI（去重、按出现顺序）；verify-manifest 全为 pass/skipped 时无 artifacts
+  ├─ 有结果时 artifacts 列出对应 artifact URI（去重、按出现顺序）；verify-manifest/facilitator/chain-check 全为 pass（或 notEvaluated）时无 artifacts
   ├─ check-catalog --baseline 时 runs[0].properties["x402Doctor/baseline"] = {file, newCount, fixedCount,
   │     unchangedCount, newErrors, newWarnings, resolvedErrors, resolvedWarnings, fixed[]}
   └─ scan-manifest --baseline 时 runs[0].properties["x402Doctor/baseline"] = {file, newCount, fixedCount,
@@ -312,6 +326,7 @@ buildManifestScanSarif(report) / buildScanSarif(report) / buildCatalogSarif(repo
 ```
 
 - `X402-NET` 不属于 21 条协议规则（`properties.synthetic: true`），只在 `scan-manifest` 出现端点请求错误时加入 `driver.rules`。`X402-018..021` 的 warn 结果映射为 `level: "warning"`，其 `defaultConfiguration.level` 也为 `"warning"`。
+- `facilitator --format sarif` 的 `automationDetails.id` 为 `x402-doctor/facilitator`，使用独立的 `FAC-*` 命名空间（固定 7 条，`FAC-007` 仅 warn → 默认 `warning` + `warnOnly`，其余默认 `error`，`ruleIndex` 0..6）。`chain-check --format sarif` 的 `automationDetails.id` 为 `x402-doctor/chain-check`，使用独立的 `CHAIN-*` 命名空间（固定 10 条，`CHAIN-007` 仅 warn → 默认 `warning` + `warnOnly`；`CHAIN-004`/`CHAIN-009` 可 fail 也可 warn → 默认 `error`，result 级别随 finding 状态；`ruleIndex` 0..9）。两者都只输出非 pass 的 finding，`message.text` 含中文 title、说明与证据摘要，`properties.evidence` 保留完整 evidence；`--out <file>` 与运营错误语义见 `src/cli.ts`（与 `verify-manifest` 一致）。
 - `verify-manifest --format sarif` 的 `automationDetails.id` 为 `x402-doctor/verify-manifest`，使用独立的 `LIVE-*` 命名空间：`driver.rules` 始终 5 条（`LIVE_SARIF_RULES` 由 `LIVE_RULE_DEFINITIONS` 生成，`properties = { group: "live", when: "unpaid-probe", title, warnOnly? }`），`ruleIndex` 为 0..4；`results` 只包含非 pass 的 LIVE finding（`fail → error`、`warn → warning`），`message.text = "[METHOD manifestPath] ${finding.title}：${finding.message}"`（中文说明 + 关键证据摘要，不含请求头/凭证）；`properties` 含 `endpointIndex`/`endpointMethod`/`endpointPath`/`endpointUrl`/`httpStatus`/`title`/`status`/`reason`/`evidence`（端点 error 另有 `error`）。`LIVE-005` 仅 warn，因此 `defaultConfiguration.level` 为 `"warning"`。
 - `check-catalog` 的 `MF-*` 规则元数据在 `src/sarif.ts` 的 `MANIFEST_SARIF_RULES` 中维护（`MF-PARSE`/`MF-TYPE`/`MF-REQUIRED`/`MF-VALUE`/`MF-CONDITIONAL`/`MF-UNKNOWN-KEY`，默认级别均为 error）；`CATALOG-DUPLICATE-NAME` 默认级别 error，`CATALOG-NAME-PATH-MISMATCH` 默认级别 warning（`properties.heuristic: true`）。manifest 校验结果只带 JSONPath（无源码行号），因此 `region.startLine` 固定为 1，`properties.path` 给出 JSONPath。
 - SARIF 2.1.0 没有 `fixed` result 状态：`check-catalog --baseline` 与 `scan-manifest --baseline` 的 fixed 项不输出为 result，只记录在 `runs[0].properties["x402Doctor/baseline"]` 的计数与 `fixed[]` 明细中；`baselineState` 不影响 `partialFingerprints`/`locations`/`artifacts`/`ruleIndex`，`driver.rules` 仅含当前结果中的规则。
