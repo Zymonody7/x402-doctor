@@ -18,7 +18,8 @@
     "chain-check": "bun src/cli.ts chain-check",
     "build": "bun build ./src/cli.ts --target bun --outfile ./dist/x402-doctor.js",
     "build:binary": "bash scripts/build-binary.sh",
-    "smoke:binary": "bash scripts/smoke-binary.sh"
+    "smoke:binary": "bash scripts/smoke-binary.sh",
+    "live:readonly": "bash scripts/live-readonly.sh"
   },
   "engines": {
     "bun": ">=1.4.0"

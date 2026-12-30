@@ -3,6 +3,7 @@ dist/
 *.bun-build
 coverage/
 .check/
+live-reports/
 *.log
 .DS_Store
 .env

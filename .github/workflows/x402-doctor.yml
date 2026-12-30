@@ -7,17 +7,23 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: 'x402 seller endpoint URL to scan (must be reachable from GitHub-hosted runners)'
-        required: true
+        description: 'x402 seller endpoint URL to scan (leave empty to skip the scan job; must be reachable from GitHub-hosted runners)'
+        required: false
+        default: ''
         type: string
       format:
-        description: 'Report format'
-        required: true
+        description: 'Report format for the scan job'
+        required: false
         type: choice
         default: human
         options:
           - human
           - json
+      live:
+        description: 'Run the read-only live checks (facilitator GET /supported + chain-check testnet/mainnet JSON-RPC); no payments or transactions'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -122,7 +128,7 @@ jobs:
 
   scan:
     name: Scan seller endpoint (manual dispatch)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.url != ''
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -140,6 +146,38 @@ jobs:
           name: x402-doctor-report
           path: ${{ runner.temp }}/x402-doctor-report.*
           if-no-files-found: ignore
+
+  # Manual, opt-in live read-only checks. Never runs on push / pull_request:
+  # only when dispatched with `live=true`:
+  #   gh workflow run x402-doctor.yml -R Zymonody7/x402-doctor -f live=true
+  # Requires the GitHub-hosted runner to reach external hosts
+  # (facilitator.pieverse.io, rpc-testnet.gokite.ai, rpc.gokite.ai).
+  # Strictly read-only: one GET /supported plus read-only JSON-RPC for testnet
+  # and mainnet (eth_chainId / eth_call / eth_getCode / eth_getStorageAt with
+  # block tag "latest"). No payment headers, no /verify or /settle, no signing,
+  # no transaction broadcast. A non-zero check exits non-zero and fails the job
+  # (nothing is masked); reports are still uploaded with if: always().
+  live-readonly:
+    name: Live read-only checks (manual dispatch, opt-in)
+    if: github.event_name == 'workflow_dispatch' && inputs.live == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Run read-only live checks (GET /supported + read-only JSON-RPC)
+        run: bash scripts/live-readonly.sh live-reports
+      - name: Upload live read-only reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-readonly-reports
+          path: live-reports/
+          if-no-files-found: warn
+          retention-days: 7
 
 # ---------------------------------------------------------------------------
 # EXAMPLE ONLY — not enabled or verified on hosted runners in this repository.
