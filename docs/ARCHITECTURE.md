@@ -39,7 +39,8 @@
 | `scripts/build-binary.sh` | 单文件二进制构建入口（`bun build --compile ./src/cli.ts --outfile dist/x402-doctor`，`set -euo pipefail`）：`--outfile <path>`/位置参数覆盖输出、`--clean` 清空 `dist/`、`--smoke` 构建后运行冒烟；`BUN` 环境变量可覆盖 Bun 可执行文件；在 `mktemp -d` 临时目录中编译并通过 `EXIT` trap 清理 Bun 1.4.5 在 cwd 留下的隐藏 `*.bun-build` 临时文件。**只做构建，不参与 CLI 运行时**。 |
 | `scripts/smoke-binary.sh` | 已编译二进制的真实冒烟（`--bin <path>`、`--mode all|quick|e2e`）：`quick` 检查 `--version`/`--help`、`rules --format json` 21 条唯一 `X402-*`、`check-manifest`/`check-catalog examples`、错误退出码 2；`e2e` 启动 `<bin> mock --port 0`、解析 `Base URL`、用 `EXIT` trap 停止并清理，断言 clean 17 pass、`--generate-payment` 21 pass、broken 7 fail（退出码 1）与 human 报告。只访问 `127.0.0.1`，不访问外网。 |
 | `Dockerfile` / `.dockerignore` | 两阶段镜像：`oven/bun:1.4.5 AS build` 中 `bun build --compile`（仅 `COPY package.json` 与 `src/`，无依赖安装步骤、无 `tsconfig.json`），`gcr.io/distroless/base-debian12:nonroot` 运行阶段只含 `/usr/local/bin/x402-doctor`（`USER nonroot:nonroot`、`ENTRYPOINT ["x402-doctor"]`、`CMD ["--help"]`）；`.dockerignore` 排除 `.git`/`tests`/`docs`/`dist` 等。 |
-| `.github/workflows/x402-doctor.yml` | CI：`tests`（`bun test` + `check-manifest` + `check-catalog examples`）、`binary`（`scripts/build-binary.sh` + 显式二进制命令 + `scripts/smoke-binary.sh` + 上传 `x402-doctor-linux-x64` artifact）、`docker`（`docker build` + 镜像内命令 + 容器间 `mock`/`scan` e2e + `if: always()` 清理）、`scan`（仅 `workflow_dispatch`）。 |
+| `.github/workflows/x402-doctor.yml` | CI：`tests`（`bun test` + `check-manifest` + `check-catalog examples`）、`binary`（`scripts/build-binary.sh` + 显式二进制命令 + `scripts/smoke-binary.sh` + 上传 `x402-doctor-linux-x64` artifact）、`docker`（`docker build` + 镜像内命令 + 容器间 `mock`/`scan` e2e + `if: always()` 清理）、`scan`（仅 `workflow_dispatch` 且 `inputs.url != ''`，对输入 URL 运行本地 composite Action 并上传 `x402-doctor-report`）、`live-readonly`（仅 `workflow_dispatch` 且 `inputs.live == true`：`scripts/live-readonly.sh` 运行只读 `facilitator` + `chain-check` testnet/mainnet 并以 `if: always()` 上传 `live-readonly-reports` artifact；无 `schedule`，push/PR 不触发）。 |
+| `scripts/live-readonly.sh` | 可选、显式运行的联网只读检查入口（本地与 `live-readonly` job 共用，`BUN` 环境变量可覆盖 Bun 可执行文件；不在 `bun test` 中联网执行）：按顺序运行 `facilitator --format json --out <out>/facilitator.json`、`chain-check --network testnet --format json --out <out>/chain-check-testnet.json`、`chain-check --network mainnet --format json --out <out>/chain-check-mainnet.json`（默认 `out` 为 `<repo>/live-reports`，已 gitignore）；三条命令全部尝试，打印每条真实退出码与从 JSON 报告读取的 verdict/计数/findings 摘要；任一失败则 `exit 1`（不用 `|| true` 掩盖）；`--help` 打印用法。 |
 
 ## 3. `scanUrl` 数据流
 
@@ -494,3 +495,32 @@ Dockerfile（多阶段）
 - **运行时不联网**：二进制与镜像内的 `scan`/`mock`/`check-manifest`/`check-catalog`/`rules` 与直接用 Bun 运行完全相同（离线命令不访问外网；联网命令仍需显式调用并遵循 §6 的不变量）。Docker 运行阶段为 distroless、非 root、无 shell；`docker build` 阶段需要拉取固定标签的 `oven/bun:1.4.5` 与 `gcr.io/distroless/base-debian12:nonroot`。仓库没有 `tsconfig.json`，Dockerfile 不复制它，也不执行依赖安装步骤。
 - **测试分层**：`tests/distribution.test.ts` 只做快速的静态检查（脚本可执行/严格模式/参数与 trap、`Dockerfile` 阶段与基础镜像、`.dockerignore`/`.gitignore`、`package.json` scripts 与零依赖、workflow jobs），**不在** `bun test` 内执行 `bun build --compile` 或 `docker build`；真正的编译/构建与冒烟由 CI 的 `binary` / `docker` job 以及本地 `bun run build:binary` / `bun run smoke:binary` / `docker build` 完成（验证记录见 `docs/VERIFICATION.md` §2.14）。
 - **边界**：产物为单平台原生二进制（约 85–105 MB，内嵌 Bun 运行时），未签名/未 strip；CI 目前只构建 linux/x64 二进制与 linux/amd64 镜像；镜像未推送到 registry，未做多架构/SBOM/签名。修改 `src/cli.ts` 的入口或退出码逻辑时，需同时确认 `scripts/smoke-binary.sh` 的断言（21 条规则、17/21/7 计数、退出码 0/1/2）仍然成立。
+
+## 9. CI 可选联网只读任务（`live-readonly`，2026-12-30）
+
+`live-readonly` 是 workflow 中唯一会访问外部网络的 job，**仅手动触发、显式同意联网**：
+
+```
+workflow_dispatch inputs:
+  url    (string,  default '')      → scan job 仅在 inputs.url != '' 时运行
+  format (choice,  default human)   → scan job 的报告格式
+  live   (boolean, default false)   → live-readonly job 仅在 inputs.live == true 时运行
+（无 schedule；push / pull_request 事件下 inputs 为空，scan 与 live-readonly 都不会运行）
+
+workflow_dispatch (live=true, url 为空)
+  ├─ tests / binary / docker : 与 push 相同的离线 job
+  ├─ scan                    : skipped（inputs.url == ''）
+  └─ live-readonly           : if: github.event_name == 'workflow_dispatch' && inputs.live == true
+       checkout → oven-sh/setup-bun@v2 (bun-version: 1.4.5)
+       → bash scripts/live-readonly.sh live-reports
+            ├─ bun src/cli.ts facilitator --format json --out live-reports/facilitator.json
+            ├─ bun src/cli.ts chain-check --network testnet --format json --out live-reports/chain-check-testnet.json
+            └─ bun src/cli.ts chain-check --network mainnet --format json --out live-reports/chain-check-mainnet.json
+       → actions/upload-artifact@v4 (if: always(), name: live-readonly-reports, path: live-reports/)
+```
+
+- **触发与隔离**：`live-readonly` 的 `if` 为 `github.event_name == 'workflow_dispatch' && inputs.live == true`；`scan` 的 `if` 为 `github.event_name == 'workflow_dispatch' && inputs.url != ''`。`tests`、`binary`、`docker` 不带事件条件，保持原有行为（不调用 `facilitator` / `chain-check` / `live-readonly.sh`，也不引用外部 URL）。workflow 没有 `schedule` 触发器。
+- **只读不变量**：脚本只运行两个已文档化的只读命令，复用 `src/facilitator-check.ts`（单次 `GET /supported`，不跟随重定向、无凭证）与 `src/chain-check.ts`（每个网络最多 9 次只读 JSON-RPC：`eth_chainId`、5 次 `eth_call(latest)`、`eth_getCode(latest)`、`eth_getStorageAt(EIP-1967 槽, latest)`，实现槽非零时至多再 1 次 `eth_getCode(implementation)`）。脚本不包含 `--payment` / `--generate-payment` / `/verify` / `/settle` / 签名或广播命令，也不生成 SARIF（避免额外网络请求；artifact 为三份 JSON 报告）。
+- **退出码与失败语义**：`run_check` 用 `if cmd; then code=0; else code=$?; fi` 捕获每条命令的真实退出码，`set -euo pipefail` 不会因单条失败提前中止；三条都执行后，任一非 0（1 = 规则 fail，2 = 运营错误如 `FETCH_FAILED`）使脚本 `exit 1`，job 如实失败；没有 `|| true` 或 `continue-on-error`。`upload-artifact` 步骤带 `if: always()`，因此失败的 run 仍会上传已写出的报告（`if-no-files-found: warn`）。
+- **网络前提**：GitHub 托管 runner 必须能出站访问 `facilitator.pieverse.io`、`rpc-testnet.gokite.ai` 与 `rpc.gokite.ai`；任一主机不可达时对应命令以 `FETCH_FAILED`（exit 2）失败，脚本仍继续尝试其余命令并在日志中逐个记录退出码，job 结论为 failure（不掩盖、不重试、不伪造成功）。真实托管结果见 `docs/VERIFICATION.md` §2.16。
+- **测试分层**：`tests/live-workflow.test.ts` 只做静态 YAML/脚本文本断言与 fake `bun` 编排测试（离线，验证命令顺序、`--format json --out <out>/<name>.json` 参数、全失败仍尝试三条、任一失败脚本退出 1、`--help`/`bash -n`）；真实网络访问只在手动 `workflow_dispatch` 或本地显式运行 `bash scripts/live-readonly.sh` 时发生，`bun test` 保持离线。`live-readonly` 不证明结算、不验证 RPC 诚实性，也不上传 SARIF 到 code scanning（见 README §11 与 `docs/VERIFICATION.md` §2.16）。
