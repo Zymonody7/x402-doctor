@@ -31,7 +31,7 @@ describe('GitHub Action and workflow configuration', () => {
     ) as any;
     expect(workflow.name).toBe('x402-doctor');
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    expect(Object.keys(workflow.jobs)).toEqual(['tests', 'binary', 'docker', 'scan']);
+    expect(Object.keys(workflow.jobs)).toEqual(['tests', 'binary', 'docker', 'scan', 'live-readonly']);
     const testRuns = workflow.jobs.tests.steps.map((step: any) => step.run).filter(Boolean);
     expect(testRuns).toContain('bun test');
     expect(testRuns).toContain('bun src/cli.ts check-manifest examples/service.yaml');
@@ -43,6 +43,7 @@ describe('GitHub Action and workflow configuration', () => {
       ]),
     );
     expect(workflow.jobs.scan.if).toContain('workflow_dispatch');
+    expect(workflow.jobs.scan.if).toContain("inputs.url != ''");
   });
 
   test('action-scan.sh runs a real scan locally, writes report/output and exits 0 on clean seller', async () => {

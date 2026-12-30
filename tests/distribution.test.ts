@@ -157,9 +157,9 @@ describe('single-file binary distribution (static checks, no compile)', () => {
 });
 
 describe('workflow distribution jobs', () => {
-  test('workflow declares tests, binary, docker and scan jobs', () => {
+  test('workflow declares tests, binary, docker, scan and live-readonly jobs', () => {
     const workflow = Bun.YAML.parse(read('.github/workflows/x402-doctor.yml')) as any;
-    expect(Object.keys(workflow.jobs)).toEqual(['tests', 'binary', 'docker', 'scan']);
+    expect(Object.keys(workflow.jobs)).toEqual(['tests', 'binary', 'docker', 'scan', 'live-readonly']);
     for (const jobName of ['binary', 'docker']) {
       const job = workflow.jobs[jobName];
       expect(job['runs-on']).toBe('ubuntu-latest');
